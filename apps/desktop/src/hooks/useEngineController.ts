@@ -1375,7 +1375,10 @@ export function useEngineController({
     }
   }, [analysisFen, multiPvData, isSettled, setMainMoves, setVariationMoves, setStudyMoveTree, workspaceRef]);
 
-  const liveFen = boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn);
+  const liveFen = useMemo(
+    () => boardFenWithHistory(pieces, turn, mainMoves, currentPly, sessionStartTurn),
+    [pieces, turn, mainMoves, currentPly, sessionStartTurn],
+  );
   const analysisFresh = analysisFen !== '' && analysisFen === liveFen;
   const secondaryFresh = secondaryAnalysisFen !== '' && secondaryAnalysisFen === liveFen;
   const freshSecondaryLines = secondaryFresh ? secondaryLines : [];

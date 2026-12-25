@@ -30,14 +30,19 @@ use crate::template::{CellClass, CellDist, TemplateBank};
 use crate::VisionError;
 
 /// Maximum consecutive frames served from the lossless static-frame fast path
-/// before forcing a full localization + quality + classification refresh (~0.5s at 16 FPS).
-pub const STATIC_FAST_PATH_MAX_STREAK: u8 = 8;
+/// before forcing a full localization + quality + classification refresh.
+pub const STATIC_FAST_PATH_MAX_STREAK: u8 = 30;
+
+/// Maximum wall-clock duration (ms) served from the static-frame fast path
+/// before forcing a periodic full health refresh (~2.5s regardless of FPS).
+pub const STATIC_FAST_PATH_MAX_AGE_MS: u64 = 2_500;
 
 struct StaticFastPathCache {
     frame_dims: (u32, u32),
     bounds: Rect,
     roi_hash: u64,
     observation: Observation,
+    cached_at_ms: u64,
     reuse_streak: u8,
 }
 
@@ -326,7 +331,9 @@ impl HybridRecognizer {
         ts_ms: u64,
     ) -> Result<Observation, VisionError> {
         if let Some(cache) = self.static_cache.as_mut() {
+            let age_ok = ts_ms.saturating_sub(cache.cached_at_ms) < STATIC_FAST_PATH_MAX_AGE_MS;
             if cache.frame_dims == (frame.width, frame.height)
+                && age_ok
                 && cache.reuse_streak < STATIC_FAST_PATH_MAX_STREAK
             {
                 let h = compute_board_roi_hash(frame, cache.bounds, &cache.observation.geometry);
@@ -357,6 +364,7 @@ impl HybridRecognizer {
                     bounds,
                     roi_hash,
                     observation: obs.clone(),
+                    cached_at_ms: ts_ms,
                     reuse_streak: 0,
                 });
             }

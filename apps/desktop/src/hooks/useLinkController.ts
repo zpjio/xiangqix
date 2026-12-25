@@ -22,6 +22,7 @@ import {
   linkResyncVision,
   linkSetConfig,
   linkSetMode,
+  linkSetOrientation,
   linkStart,
   linkStop,
 } from '../linkBridge';
@@ -64,6 +65,54 @@ import {
 } from '../utils/xiangqiRules';
 
 const LINK_DRAIN_BATCH_LIMIT = 8;
+
+export type LinkModeSwitchResult = 'ok' | 'needs_risk_ack' | 'failed';
+
+const MINI_BOARD_PREF_KEY_OBSERVE = 'xq_link_mini_board_observe_v1';
+const MINI_BOARD_PREF_KEY_AUTOPLAY = 'xq_link_mini_board_autoplay_v1';
+export const AUTO_MINI_USER_PREF_KEY = 'xq_link_auto_mini_user_pref';
+
+export function getDefaultMiniShowBoard(mode: LinkMode): boolean {
+  return mode !== 'auto_play';
+}
+
+export function loadMiniShowBoardPref(mode: LinkMode): boolean {
+  const key =
+    mode === 'auto_play' ? MINI_BOARD_PREF_KEY_AUTOPLAY : MINI_BOARD_PREF_KEY_OBSERVE;
+  try {
+    const raw = localStorage.getItem(key);
+    if (raw === '1') return true;
+    if (raw === '0') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return getDefaultMiniShowBoard(mode);
+}
+
+export function saveMiniShowBoardPref(mode: LinkMode, show: boolean): void {
+  const key =
+    mode === 'auto_play' ? MINI_BOARD_PREF_KEY_AUTOPLAY : MINI_BOARD_PREF_KEY_OBSERVE;
+  try {
+    localStorage.setItem(key, show ? '1' : '0');
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveEffectiveAutoMiniOnAutoPlay(
+  configAutoMini: boolean,
+  hasExplicitUserPref?: boolean,
+): boolean {
+  if (hasExplicitUserPref !== undefined) {
+    return hasExplicitUserPref ? configAutoMini : true;
+  }
+  try {
+    const explicit = localStorage.getItem(AUTO_MINI_USER_PREF_KEY) === 'explicit';
+    return explicit ? configAutoMini : true;
+  } catch {
+    return configAutoMini;
+  }
+}
 
 const LINK_CONNECTING_STATES: ReadonlySet<SessionState> = new Set([
   'idle',
@@ -271,6 +320,38 @@ export type LinkUiAction =
   | { type: 'set_orientation_pref'; orientationMode?: OrientationMode; ourSideChoice?: OurSideChoice }
   | { type: 'clear_resync_prompt' };
 
+function sameRecognitionDiagnosis(
+  a: NonNullable<LinkUiState['diagnostics']>['diagnosis'],
+  b: NonNullable<LinkUiState['diagnostics']>['diagnosis'],
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (
+    a.stage !== b.stage ||
+    a.stageMessage !== b.stageMessage ||
+    a.rawFen !== b.rawFen ||
+    a.redCount !== b.redCount ||
+    a.blackCount !== b.blackCount ||
+    Boolean(a.captureSuspended) !== Boolean(b.captureSuspended) ||
+    a.problemSquares.length !== b.problemSquares.length
+  ) {
+    return false;
+  }
+  for (let i = 0; i < a.problemSquares.length; i += 1) {
+    const pa = a.problemSquares[i]!;
+    const pb = b.problemSquares[i]!;
+    if (
+      pa.square !== pb.square ||
+      pa.top1 !== pb.top1 ||
+      pa.confPct !== pb.confPct ||
+      pa.reason !== pb.reason
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiState {
   switch (action.type) {
     case 'session_started':
@@ -394,14 +475,12 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             diagnosis: ev.diagnosis ?? null,
           };
           const prev = state.diagnostics;
-          if (
-            prev &&
+          const sameCoreDiag =
+            prev !== null &&
             nextConf === state.confidencePct &&
             nextOrient === state.lastOrientation &&
             nextHighLatencyStreak === prevHighLatencyStreak &&
             nextHighLatencyActive === prevHighLatencyActive &&
-            prev.fps === nextDiag.fps &&
-            prev.latencyP95Ms === nextDiag.latencyP95Ms &&
             prev.recognizer === nextDiag.recognizer &&
             prev.hasTemplates === nextDiag.hasTemplates &&
             prev.piecesReady === nextDiag.piecesReady &&
@@ -410,7 +489,25 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             prev.orientation === nextDiag.orientation &&
             prev.recognizedFen === nextDiag.recognizedFen &&
             prev.recognizedPieceCount === nextDiag.recognizedPieceCount &&
-            prev.diagnosis === nextDiag.diagnosis
+            sameRecognitionDiagnosis(prev.diagnosis, nextDiag.diagnosis);
+          const steadyHealthyTelemetry =
+            prev !== null &&
+            !prevHighLatencyActive &&
+            !nextHighLatencyActive &&
+            prevHighLatencyStreak === 0 &&
+            nextHighLatencyStreak === 0 &&
+            prev.latencyP95Ms <= 250 &&
+            nextDiag.latencyP95Ms <= 250 &&
+            prev.piecesReady &&
+            nextDiag.piecesReady &&
+            !prev.isAnimating &&
+            !nextDiag.isAnimating &&
+            prev.fps > 0 &&
+            nextDiag.fps > 0;
+          if (
+            sameCoreDiag &&
+            (steadyHealthyTelemetry ||
+              (prev.fps === nextDiag.fps && prev.latencyP95Ms === nextDiag.latencyP95Ms))
           ) {
             return state;
           }
@@ -1186,7 +1283,7 @@ export function useLinkController({
   }, [setStatusMessage]);
 
   const resyncSession = useCallback(
-    async (options?: { resumeAfter?: boolean }): Promise<boolean> => {
+    async (): Promise<boolean> => {
       if (resyncingRef.current) return true;
       resyncingRef.current = true;
       setResyncing(true);
@@ -1195,15 +1292,17 @@ export function useLinkController({
         const orient = orientationMode === 'auto' ? null : orientationMode;
         const side = ourSideChoice === 'auto' ? undefined : ourSideChoice;
         await linkResyncVision(side, orient, false);
-        if (options?.resumeAfter) {
-          await linkResume();
-          setStatusMessage('已重新识别并继续');
-        } else {
-          setStatusMessage('已重新识别并同步当前画面');
-        }
+        const stillPausedAutoPlay =
+          uiStateRef.current.sessionState === 'paused' &&
+          uiStateRef.current.mode === 'auto_play';
+        setStatusMessage(
+          stillPausedAutoPlay
+            ? '已同步当前盘面，确认无误后点击「继续走棋」'
+            : '已同步当前棋盘画面',
+        );
         return true;
-      } catch (e) {
-        setStatusMessage(`重新识别未就绪，已打开校准页：${String(e)}`);
+      } catch {
+        setStatusMessage('暂未识别到完整棋盘，请确认外部棋盘无遮挡后重试');
         return false;
       } finally {
         resyncingRef.current = false;
@@ -1214,8 +1313,41 @@ export function useLinkController({
   );
 
   const resumeSession = useCallback(async (): Promise<boolean> => {
-    return resyncSession({ resumeAfter: true });
-  }, [resyncSession]);
+    if (resyncingRef.current) return true;
+    resyncingRef.current = true;
+    setResyncing(true);
+    try {
+      const isAutoPlay = uiStateRef.current.mode === 'auto_play';
+      const { orientationMode, ourSideChoice } = orientationPrefRef.current;
+      const orient = orientationMode === 'auto' ? null : orientationMode;
+      const side = ourSideChoice === 'auto' ? undefined : ourSideChoice;
+      let syncedCleanly = false;
+      try {
+        await linkResyncVision(side, orient, false);
+        syncedCleanly = true;
+      } catch {
+        // Transient animation, popup clearing, or lobby screen: fall back gently
+        // to linkResume() so the live frame loop catches up without popping modals.
+      }
+      await linkResume();
+      setStatusMessage(
+        syncedCleanly
+          ? isAutoPlay
+            ? '已继续走棋'
+            : '已继续观棋'
+          : isAutoPlay
+            ? '已继续走棋，正在自动对齐画面…'
+            : '已继续观棋，正在自动对齐画面…',
+      );
+      return true;
+    } catch (e) {
+      setStatusMessage(`恢复运行失败：${String(e)}`);
+      return false;
+    } finally {
+      resyncingRef.current = false;
+      setResyncing(false);
+    }
+  }, [setStatusMessage]);
 
   const updateConfig = useCallback(
     async (next: LinkConfig) => {
@@ -1293,18 +1425,29 @@ export function useLinkController({
 
   /**
    * Atomic mode switch between Observe and AutoPlay:
-   * - Confirms risk & session BEFORE SetMode(AutoPlay) to avoid spurious warning/flicker.
+   * - Enforces explicit first-time risk acceptance (never silently auto-accepts).
+   * - Confirms session BEFORE SetMode(AutoPlay) to avoid spurious warning/flicker.
    * - Snaps detached Study board back to the live external tip.
    * - Reconciles live vision (non-destructive history-preserving) so the tracker FEN &
    *   side-to-move are verified against the screen immediately after switching.
    */
   const switchMode = useCallback(
-    async (targetMode: LinkMode): Promise<boolean> => {
+    async (
+      targetMode: LinkMode,
+      options?: { acceptRisk?: boolean },
+    ): Promise<LinkModeSwitchResult> => {
       const normalized: LinkMode = targetMode === 'auto_play' ? 'auto_play' : 'observe';
-      if (modeSwitchingRef.current) return false;
+      if (modeSwitchingRef.current) return 'failed';
       if (activeRef.current && uiModeRef.current === normalized) {
         snapToLiveTip();
-        return true;
+        return 'ok';
+      }
+      if (
+        normalized === 'auto_play' &&
+        configRef.current.autoplayRiskAck?.status === 'none' &&
+        !options?.acceptRisk
+      ) {
+        return 'needs_risk_ack';
       }
       modeSwitchingRef.current = true;
       setModeSwitching(true);
@@ -1335,14 +1478,16 @@ export function useLinkController({
             }
           }
           setStatusMessage('已切换为观棋模式');
-          return true;
+          return 'ok';
         }
 
-        // Switching to AutoPlay: accept risk & confirm session BEFORE SetMode so backend
-        // never rejects SetMode with a transient warning.
-        const riskUpdated = await linkAcceptAutoplayRisk();
-        setConfig(riskUpdated);
-        configRef.current = riskUpdated;
+        // Switching to AutoPlay: accept risk (when explicitly confirmed) & confirm session
+        // BEFORE SetMode so backend never rejects SetMode with a transient warning.
+        if (configRef.current.autoplayRiskAck?.status === 'none' || options?.acceptRisk) {
+          const riskUpdated = await linkAcceptAutoplayRisk();
+          setConfig(riskUpdated);
+          configRef.current = riskUpdated;
+        }
 
         if (wasActive) {
           await linkConfirmAutoplaySession(true);
@@ -1380,12 +1525,12 @@ export function useLinkController({
         } else {
           setStatusMessage('已选择自动走棋模式');
         }
-        return true;
+        return 'ok';
       } catch (e) {
         setStatusMessage(
           `切换${normalized === 'auto_play' ? '自动走棋' : '观棋'}失败：${String(e)}`,
         );
-        return false;
+        return 'failed';
       } finally {
         modeSwitchingRef.current = false;
         setModeSwitching(false);
@@ -1426,6 +1571,32 @@ export function useLinkController({
     }
   }, [uiState.active, uiState.lastFen, uiState.ourSide, uiState.lastOrientation, setStatusMessage]);
 
+  const ourSideToggleInFlightRef = useRef(false);
+  const toggleOurSide = useCallback(async () => {
+    if (ourSideToggleInFlightRef.current || resyncingRef.current || !uiStateRef.current.active) {
+      return;
+    }
+    const curState = uiStateRef.current;
+    const currentSide: 'red' | 'black' =
+      curState.ourSide ?? (curState.lastOrientation === 'black_bottom' ? 'black' : 'red');
+    const nextSide: 'red' | 'black' = currentSide === 'red' ? 'black' : 'red';
+    const orient =
+      orientationPrefRef.current.orientationMode === 'auto'
+        ? null
+        : orientationPrefRef.current.orientationMode;
+    ourSideToggleInFlightRef.current = true;
+    try {
+      await linkSetOrientation(orient, nextSide);
+      orientationPrefRef.current.ourSideChoice = nextSide;
+      dispatch({ type: 'set_orientation_pref', ourSideChoice: nextSide });
+      setStatusMessage(nextSide === 'red' ? '已切换为我方执红' : '已切换为我方执黑');
+    } catch (e) {
+      setStatusMessage(`切换我方执色失败：${String(e)}`);
+    } finally {
+      ourSideToggleInFlightRef.current = false;
+    }
+  }, [setStatusMessage]);
+
   const windowWakeInFlightRef = useRef(false);
   const activateTargetWindow = useCallback(
     async (options?: { resumeAfter?: boolean }): Promise<boolean> => {
@@ -1436,12 +1607,12 @@ export function useLinkController({
       try {
         await linkActivateTargetWindow(wid);
         if (!options?.resumeAfter) return true;
-        // Brief settle so OS window manager raises the target window before resync captures.
+        // Brief settle so OS window manager raises the target window before resume captures.
         await new Promise<void>((resolve) => {
           window.setTimeout(resolve, 180);
         });
         if (!activeRef.current) return false;
-        return await resyncSession({ resumeAfter: true });
+        return await resumeSession();
       } catch (e) {
         setStatusMessage(`切回目标窗口失败：${String(e)}`);
         return false;
@@ -1449,7 +1620,7 @@ export function useLinkController({
         windowWakeInFlightRef.current = false;
       }
     },
-    [uiState.active, uiState.targetWindowId, resyncSession, setStatusMessage],
+    [uiState.active, uiState.targetWindowId, resumeSession, setStatusMessage],
   );
 
   const isDetachedFromLive =
@@ -1475,6 +1646,7 @@ export function useLinkController({
       resumeSession,
       resyncSession,
       toggleSideToMove,
+      toggleOurSide,
       activateTargetWindow,
       setOrientationPref,
       updateConfig,
@@ -1500,6 +1672,7 @@ export function useLinkController({
       resumeSession,
       resyncSession,
       toggleSideToMove,
+      toggleOurSide,
       activateTargetWindow,
       setOrientationPref,
       updateConfig,

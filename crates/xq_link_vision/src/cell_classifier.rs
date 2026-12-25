@@ -51,18 +51,22 @@ impl CellClassifierBackend for MockCellClassifier {
     }
 }
 
-/// Extract all 90 board cells in row-major `(rank 0..10, file 0..9)` order into a
-/// contiguous NCHW `f32` tensor `[90, 3, input_dim, input_dim]` with RGB values in `[0.0, 1.0]`.
-pub fn extract_cell_rgb_nchw(
+/// Extract all 90 board cells into a caller-provided NCHW buffer (`len >= 90 * 3 * dim * dim`).
+pub fn extract_cell_rgb_nchw_into(
     frame: &RgbaFrame,
     geom: &BoardGeometry,
     orientation: Orientation,
     input_dim: usize,
-) -> Vec<f32> {
+    tensor: &mut [f32],
+) {
     let dim = input_dim.max(8);
     let plane = dim * dim;
     let cell_stride = 3 * plane;
-    let mut tensor = vec![0.0f32; 90 * cell_stride];
+    let required = 90 * cell_stride;
+    debug_assert!(tensor.len() >= required);
+    if tensor.len() < required {
+        return;
+    }
 
     let half_w = 0.5 * geom.cell_pitch_x * CELL_CLS_CROP_SCALE;
     let half_h = 0.5 * geom.cell_pitch_y * CELL_CLS_CROP_SCALE;
@@ -74,14 +78,15 @@ pub fn extract_cell_rgb_nchw(
         for file in 0..FILES {
             let cell_idx = (rank as usize) * (FILES as usize) + (file as usize);
             let sq = Square::new(file, rank).expect("valid square");
+            let base = cell_idx * cell_stride;
             let Some((cx, cy)) = geom.square_to_image(sq, orientation) else {
+                tensor[base..base + cell_stride].fill(0.0);
                 continue;
             };
             let x0 = cx - half_w;
             let y0 = cy - half_h;
             let span_x = 2.0 * half_w;
             let span_y = 2.0 * half_h;
-            let base = cell_idx * cell_stride;
 
             for py in 0..dim {
                 let sy = (y0 + ((py as f64 + 0.5) / dim as f64) * span_y).clamp(0.0, max_y);
@@ -96,6 +101,19 @@ pub fn extract_cell_rgb_nchw(
             }
         }
     }
+}
+
+/// Extract all 90 board cells in row-major `(rank 0..10, file 0..9)` order into a
+/// contiguous NCHW `f32` tensor `[90, 3, input_dim, input_dim]` with RGB values in `[0.0, 1.0]`.
+pub fn extract_cell_rgb_nchw(
+    frame: &RgbaFrame,
+    geom: &BoardGeometry,
+    orientation: Orientation,
+    input_dim: usize,
+) -> Vec<f32> {
+    let dim = input_dim.max(8);
+    let mut tensor = vec![0.0f32; 90 * 3 * dim * dim];
+    extract_cell_rgb_nchw_into(frame, geom, orientation, dim, &mut tensor);
     tensor
 }
 
@@ -175,11 +193,13 @@ pub fn cells_from_position(pos: &xq_rules::Position, top_prob: f32) -> [[CellDis
 #[cfg(feature = "ai")]
 mod tract_cell_impl {
     use std::path::Path;
+    use std::sync::Arc;
 
     use tract_onnx::prelude::*;
 
     use super::{
-        extract_cell_rgb_nchw, logits_to_board_cells, CellClassifierBackend, DEFAULT_CELL_CLS_INPUT,
+        extract_cell_rgb_nchw_into, logits_to_board_cells, CellClassifierBackend,
+        DEFAULT_CELL_CLS_INPUT,
     };
     use crate::geometry::{BoardGeometry, Orientation};
     use crate::image::RgbaFrame;
@@ -193,6 +213,8 @@ mod tract_cell_impl {
         model_id: String,
         input_dim: usize,
         plan: TractPlan,
+        /// Reusable aligned `[90, 3, dim, dim]` input tensor to avoid per-frame allocations.
+        input_tensor: Arc<Tensor>,
     }
 
     impl TractCellClassifier {
@@ -217,11 +239,16 @@ mod tract_cell_impl {
                 .map_err(|e| VisionError::Detector(format!("optimize cell onnx: {e}")))?
                 .into_runnable()
                 .map_err(|e| VisionError::Detector(format!("runnable cell onnx: {e}")))?;
+            let input_tensor = Arc::new(
+                Tensor::zero::<f32>(&[90, 3, input_dim, input_dim])
+                    .map_err(|e| VisionError::Detector(format!("alloc cell input tensor: {e}")))?,
+            );
 
             Ok(Self {
                 model_id: model_id.into(),
                 input_dim,
                 plan: model,
+                input_tensor,
             })
         }
     }
@@ -241,13 +268,16 @@ mod tract_cell_impl {
                 return Err(VisionError::InvalidImage("empty frame".into()));
             }
             let dim = self.input_dim;
-            let data = extract_cell_rgb_nchw(frame, geom, orientation, dim);
-            let input = tract_ndarray::Array4::from_shape_vec((90, 3, dim, dim), data)
-                .map_err(|e| VisionError::Detector(e.to_string()))?
-                .into_tensor();
+            {
+                let tensor = Arc::make_mut(&mut self.input_tensor);
+                let buf = tensor
+                    .as_slice_mut::<f32>()
+                    .map_err(|e| VisionError::Detector(e.to_string()))?;
+                extract_cell_rgb_nchw_into(frame, geom, orientation, dim, buf);
+            }
             let outputs = self
                 .plan
-                .run(tvec!(input.into()))
+                .run(tvec!(TValue::Const(Arc::clone(&self.input_tensor))))
                 .map_err(|e| VisionError::Detector(format!("cell onnx inference: {e}")))?;
             let out_tensor = outputs[0]
                 .to_array_view::<f32>()

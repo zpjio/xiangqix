@@ -410,19 +410,27 @@ impl BoardGeometry {
 /// Sample all 90 board cells in row-major `(rank 0..10, file 0..9)` order using
 /// local projective rectification via `BoardGeometry::homography_for_row`.
 /// Matches `tools/vision/vision_core/geometry.py::sample_90_cells_rectified_nchw`.
-pub fn sample_board_cells_rectified_nchw(
+/// Sample all 90 rectified board cells into a caller-provided NCHW buffer
+/// (`len >= 90 * 3 * dim * dim`) to avoid multi-megabyte heap allocations per frame.
+pub fn sample_board_cells_rectified_nchw_into(
     frame: &crate::image::RgbaFrame,
     geom: &BoardGeometry,
     orientation: Orientation,
     cell_size: usize,
     crop_scale: f64,
-) -> Vec<f32> {
+    tensor: &mut [f32],
+) {
     let dim = cell_size.max(8);
     let plane = dim * dim;
     let cell_stride = 3 * plane;
-    let mut tensor = vec![0.0f32; 90 * cell_stride];
+    let required = 90 * cell_stride;
+    debug_assert!(tensor.len() >= required);
+    if tensor.len() < required {
+        return;
+    }
     if frame.width == 0 || frame.height == 0 {
-        return tensor;
+        tensor[..required].fill(0.0);
+        return;
     }
     let w = frame.width as usize;
     let h = frame.height as usize;
@@ -454,7 +462,11 @@ pub fn sample_board_cells_rectified_nchw(
                     } else {
                         h_mat.transform(bf + u, br + v)
                     };
+                    let dst = py * dim + px;
                     let Some((raw_x, raw_y)) = pt else {
+                        tensor[base + dst] = 0.0;
+                        tensor[base + plane + dst] = 0.0;
+                        tensor[base + 2 * plane + dst] = 0.0;
                         continue;
                     };
                     let sx = raw_x.clamp(0.0, max_x);
@@ -474,7 +486,6 @@ pub fn sample_board_cells_rectified_nchw(
                     let w10 = fx * (1.0 - fy);
                     let w01 = (1.0 - fx) * fy;
                     let w11 = fx * fy;
-                    let dst = py * dim + px;
                     for c in 0..3 {
                         let val = frame.data[o00 + c] as f32 * w00
                             + frame.data[o10 + c] as f32 * w10
@@ -486,6 +497,18 @@ pub fn sample_board_cells_rectified_nchw(
             }
         }
     }
+}
+
+pub fn sample_board_cells_rectified_nchw(
+    frame: &crate::image::RgbaFrame,
+    geom: &BoardGeometry,
+    orientation: Orientation,
+    cell_size: usize,
+    crop_scale: f64,
+) -> Vec<f32> {
+    let dim = cell_size.max(8);
+    let mut tensor = vec![0.0f32; 90 * 3 * dim * dim];
+    sample_board_cells_rectified_nchw_into(frame, geom, orientation, dim, crop_scale, &mut tensor);
     tensor
 }
 

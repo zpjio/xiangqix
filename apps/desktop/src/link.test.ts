@@ -2,10 +2,12 @@ import { describe, expect, it } from 'vitest';
 import {
   applyLinkMoveToStudyTree,
   computeLinkPendingQuality,
+  getDefaultMiniShowBoard,
   initialLinkUiState,
   isLinkRecognitionReady,
   linkReducer,
   mapLinkGameOverToTerminalOutcome,
+  resolveEffectiveAutoMiniOnAutoPlay,
   resolveEffectiveStudyAnalysis,
   shouldAutoCloseLinkModal,
   shouldReturnAfterAccountLogin,
@@ -840,8 +842,8 @@ describe('link modal close and post-login return helpers', () => {
       isAutoPlay: false,
       needsResync: false,
       badgeText: '观棋 · 跟踪中',
-      primaryActionLabel: '暂停跟踪',
-      calibrateLabel: '校准',
+      primaryActionLabel: '暂停观棋',
+      calibrateLabel: '手动校准',
     });
 
     expect(
@@ -858,7 +860,7 @@ describe('link modal close and post-login return helpers', () => {
       needsResync: false,
       badgeText: '自动走棋 · 运行中',
       primaryActionLabel: '暂停走棋',
-      calibrateLabel: '校准',
+      calibrateLabel: '手动校准',
     });
 
     expect(
@@ -871,7 +873,7 @@ describe('link modal close and post-login return helpers', () => {
     ).toMatchObject({
       tone: 'observe',
       quickResyncMode: false,
-      calibrateLabel: '校准',
+      calibrateLabel: '手动校准',
     });
 
     expect(
@@ -888,7 +890,7 @@ describe('link modal close and post-login return helpers', () => {
       quickResyncMode: true,
       badgeText: '自动走棋 · 已暂停',
       primaryActionLabel: '继续走棋',
-      calibrateLabel: '重新识别',
+      calibrateLabel: '重试',
     });
 
     expect(
@@ -904,8 +906,8 @@ describe('link modal close and post-login return helpers', () => {
       isAutoPlay: false,
       quickResyncMode: true,
       badgeText: '观棋 · 已暂停',
-      primaryActionLabel: '继续跟踪',
-      calibrateLabel: '重新识别',
+      primaryActionLabel: '继续观棋',
+      calibrateLabel: '重试',
     });
 
     expect(
@@ -919,7 +921,7 @@ describe('link modal close and post-login return helpers', () => {
       tone: 'warning',
       needsResync: true,
       quickResyncMode: true,
-      calibrateLabel: '重新识别',
+      calibrateLabel: '重试',
     });
 
     expect(
@@ -933,7 +935,7 @@ describe('link modal close and post-login return helpers', () => {
       tone: 'autoplay',
       needsResync: true,
       quickResyncMode: true,
-      calibrateLabel: '重新识别',
+      calibrateLabel: '重试',
     });
   });
 
@@ -1202,30 +1204,68 @@ describe('Phase 3 link banner turnPhase, pause guidance & targetWindowId', () =>
     expect(derivePauseGuidance(true, null)).toBeNull();
     expect(derivePauseGuidance(true, '   ')).toBeNull();
 
+    expect(derivePauseGuidance(true, '连线已暂停')).toMatchObject({
+      needsWindowWake: false,
+      isRoutineManual: true,
+    });
+    expect(derivePauseGuidance(true, '检测到新对局已就绪，自动走棋已暂停')).toEqual({
+      text: '检测到新对局已就绪，准备好后点「继续走棋」',
+      needsWindowWake: false,
+    });
+    expect(derivePauseGuidance(true, '检测到外部切换了对局/棋盘，已同步当前盘面并暂停自动走棋')).toEqual({
+      text: '外部已切换对局并同步盘面，确认后点「继续走棋」',
+      needsWindowWake: false,
+    });
+    expect(derivePauseGuidance(true, '外部棋盘持续被弹窗遮挡，已安全暂停自动走棋')).toEqual({
+      text: '外部棋盘被弹窗遮挡，关闭遮挡后点继续',
+      needsWindowWake: false,
+    });
     expect(derivePauseGuidance(true, '触发急停热键暂停')).toEqual({
       text: '已急停暂停，准备好后点右侧继续',
       needsWindowWake: false,
     });
     expect(derivePauseGuidance(true, '检测到人工移动鼠标')).toEqual({
-      text: '检测到人工接管鼠标，已暂停',
+      text: '检测到人工操作鼠标，已暂停，准备好后点继续',
       needsWindowWake: false,
     });
+    expect(derivePauseGuidance(true, '缺少系统输入权限，已暂停自动走棋')).toEqual({
+      text: '缺少系统输入权限，请打开连线设置检查授权',
+      needsWindowWake: false,
+      suggestSettings: true,
+    });
     expect(derivePauseGuidance(true, '目标窗口已被其他应用遮挡')).toEqual({
-      text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
+      text: '目标窗口被遮挡或切走，请切回外部窗口后继续',
       needsWindowWake: true,
     });
     expect(derivePauseGuidance(true, '目标窗口已最小化或切换桌面')).toEqual({
-      text: '目标窗口被遮挡或丢失，请切回外部窗口后继续',
+      text: '目标窗口被遮挡或切走，请切回外部窗口后继续',
       needsWindowWake: true,
     });
     expect(derivePauseGuidance(true, '目标棋盘丢失，已暂停')).toEqual({
-      text: '外部窗口已退出或丢失，若该应用限制自动操作建议改用观棋模式',
+      text: '外部棋盘窗口已关闭或丢失，请切回外部窗口后继续',
+      needsWindowWake: true,
+    });
+    expect(derivePauseGuidance(true, '外部客户端未接受着法，已暂停自动走棋')).toEqual({
+      text: '自动落子未生效（若在旁观他人对局，建议改为观棋）',
       needsWindowWake: false,
+      suggestObserve: true,
     });
     expect(derivePauseGuidance(true, '自定义暂停原因')).toEqual({
       text: '自定义暂停原因',
       needsWindowWake: false,
     });
+  });
+
+  it('provides sensible per-mode mini-board and auto-mini defaults', () => {
+    expect(getDefaultMiniShowBoard('observe')).toBe(true);
+    expect(getDefaultMiniShowBoard('assist')).toBe(true);
+    expect(getDefaultMiniShowBoard('auto_play')).toBe(false);
+
+    // AutoPlay defaults to entering mini bar unless user explicitly turned it off
+    expect(resolveEffectiveAutoMiniOnAutoPlay(false, false)).toBe(true);
+    expect(resolveEffectiveAutoMiniOnAutoPlay(true, false)).toBe(true);
+    expect(resolveEffectiveAutoMiniOnAutoPlay(false, true)).toBe(false);
+    expect(resolveEffectiveAutoMiniOnAutoPlay(true, true)).toBe(true);
   });
 
   it('stores targetWindowId on session_started and clears it on session_stopped', () => {

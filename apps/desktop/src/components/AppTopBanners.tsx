@@ -20,6 +20,9 @@ export interface AppTopBannersProps {
   linkModeSwitching?: boolean;
   canLinkAutoPlay?: boolean;
   linkDetachedFromLive?: boolean;
+  pendingLinkAutoPlayRiskConfirm?: boolean;
+  onConfirmLinkAutoPlayRisk?: () => void;
+  onCancelLinkAutoPlayRisk?: () => void;
   onSwitchLinkMode?: (mode: LinkMode) => void;
   onRequireAutoPlayAccount?: () => void;
   onSnapLinkToLive?: () => void;
@@ -27,6 +30,7 @@ export interface AppTopBannersProps {
   onResumeLink?: () => void;
   onResyncLink?: () => void;
   onToggleLinkSideToMove?: () => void;
+  onToggleLinkOurSide?: () => void;
   onActivateLinkTargetWindow?: () => void;
   onOpenLinkModal?: (tab?: 'setup' | 'calibrate') => void;
   linkWindowPinned?: boolean;
@@ -95,6 +99,9 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   linkModeSwitching = false,
   canLinkAutoPlay = true,
   linkDetachedFromLive = false,
+  pendingLinkAutoPlayRiskConfirm = false,
+  onConfirmLinkAutoPlayRisk,
+  onCancelLinkAutoPlayRisk,
   onSwitchLinkMode,
   onRequireAutoPlayAccount,
   onSnapLinkToLive,
@@ -102,6 +109,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   onResumeLink,
   onResyncLink,
   onToggleLinkSideToMove,
+  onToggleLinkOurSide,
   onActivateLinkTargetWindow,
   onOpenLinkModal,
   linkWindowPinned = false,
@@ -279,6 +287,9 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         modeSwitching={linkModeSwitching}
         canLinkAutoPlay={canLinkAutoPlay}
         isDetachedFromLive={linkDetachedFromLive}
+        pendingAutoPlayRiskConfirm={pendingLinkAutoPlayRiskConfirm}
+        onConfirmAutoPlayRisk={onConfirmLinkAutoPlayRisk}
+        onCancelAutoPlayRisk={onCancelLinkAutoPlayRisk}
         onSwitchMode={onSwitchLinkMode}
         onRequireAutoPlayAccount={onRequireAutoPlayAccount}
         onSnapToLive={onSnapLinkToLive}
@@ -286,6 +297,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         onResume={() => onResumeLink?.()}
         onQuickResync={onResyncLink ? () => onResyncLink() : undefined}
         onToggleSideToMove={onToggleLinkSideToMove}
+        onToggleOurSide={onToggleLinkOurSide}
         onActivateTargetWindow={onActivateLinkTargetWindow}
         onOpenModal={(tab) => onOpenLinkModal?.(tab)}
         windowPinned={linkWindowPinned}

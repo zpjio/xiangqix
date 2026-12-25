@@ -575,3 +575,164 @@ fn verify_move_rejected_does_not_resolve_self_heal_on_same_observation() {
         "expected self-heal to resolve on post-reidentify frame: {eff_post:?}"
     );
 }
+
+#[test]
+fn reconcile_vision_and_resync_while_paused_keep_autoplay_paused_until_resume() {
+    let start = Position::start();
+    let shifted = Position::from_fen(
+        "r1bakab1r/9/1cn4c1/p1p1p1p1p/9/2P6/P3P1P1P/1C2C2N1/9/RNBAKAB1R w - - 0 1",
+    )
+    .unwrap();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+
+    // Pause AutoPlay manually.
+    sess.handle(
+        Input::Command(Command::Pause {
+            reason: xq_link_core::event::PauseReason::Manual,
+        }),
+        500,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+
+    // ReconcileVision while paused must refresh board FEN & emit PositionConfirmed,
+    // yet NEVER unpause AutoPlay or trigger search/act.
+    let eff_reconcile = sess.handle(
+        Input::Command(Command::ReconcileVision {
+            fen: shifted.to_fen(),
+            our_side: Some("red".into()),
+            orientation: Some(Orientation::RedBottom),
+        }),
+        700,
+    );
+    assert_eq!(sess.state, SessionState::Paused);
+    assert_eq!(sess.tracker.confirmed.to_fen(), shifted.to_fen());
+    assert!(
+        eff_reconcile.iter().any(|e| matches!(
+            e,
+            Effect::Emit(LinkEvent::PositionConfirmed { ref fen, .. }) if fen == &shifted.to_fen()
+        )),
+        "expected PositionConfirmed to refresh board while paused: {eff_reconcile:?}"
+    );
+    assert!(
+        !eff_reconcile.iter().any(|e| matches!(
+            e,
+            Effect::Search { .. } | Effect::QueryBook { .. } | Effect::Act { .. }
+        )),
+        "reconcile while paused must NOT trigger search/act in AutoPlay: {eff_reconcile:?}"
+    );
+
+    // Explicit Resume then immediately acts on the reconciled position.
+    let eff_resume = sess.handle(Input::Command(Command::Resume), 900);
+    assert_eq!(sess.state, SessionState::Tracking);
+    assert!(
+        eff_resume
+            .iter()
+            .any(|e| matches!(e, Effect::Search { .. } | Effect::QueryBook { .. })),
+        "expected Resume after paused reconcile to start our turn: {eff_resume:?}"
+    );
+}
+
+#[test]
+fn silent_self_heal_trigger_does_not_emit_jargon_warning() {
+    let start = Position::start();
+    let mut sess = setup_synced_autoplay_session(&start, false);
+    let ep = sess.epoch;
+    let eff = sess.handle(
+        Input::Engine {
+            epoch: ep,
+            ev: EngineEvent::BestMove {
+                uci: "a0a9".to_string(),
+                ponder: None,
+            },
+        },
+        1_000,
+    );
+    assert!(
+        eff.iter().any(|e| matches!(
+            e,
+            Effect::AutoReidentify {
+                reset_templates: false
+            }
+        )),
+        "expected silent AutoReidentify: {eff:?}"
+    );
+    assert!(
+        !eff.iter()
+            .any(|e| matches!(e, Effect::Emit(LinkEvent::Warning { .. }))),
+        "silent self-heal trigger must not spam warning banner: {eff:?}"
+    );
+}
+
+#[test]
+fn cloud_book_runs_engine_search_in_parallel_and_stops_engine_on_book_hit() {
+    let start = Position::start();
+    let mut cfg = LinkConfig {
+        mode: LinkMode::AutoPlay,
+        use_opening_book: true,
+        autoplay_risk_ack: AutoPlayRiskAck::Accepted {
+            version: CURRENT_RISK_NOTICE_VERSION,
+            accepted_at_unix_ms: 1,
+        },
+        ..LinkConfig::default()
+    };
+    cfg.advanced.use_cloud_book = true;
+    cfg.advanced.mintime_ms = 0;
+    cfg.advanced.debounce_frames = 1;
+
+    let mut sess = Session::new(cfg, 77);
+    sess.handle(
+        Input::Command(Command::Start {
+            source_kind: SourceKind::Window,
+            window_id: Some(7),
+            screen_map: ScreenMap::default(),
+        }),
+        100,
+    );
+    sess.handle(
+        Input::Command(Command::ConfirmAutoPlaySession { confirmed: true }),
+        120,
+    );
+    sess.handle(Input::BoardAcquired, 150);
+
+    let eff = sess.handle(
+        Input::Observation {
+            obs: Box::new(obs_from_pos_with_conf(&start, 200, 0.96)),
+            screen_map: ScreenMap::default(),
+            cursor: None,
+        },
+        200,
+    );
+    assert!(
+        eff.iter().any(|e| matches!(e, Effect::QueryBook { .. })),
+        "expected QueryBook when cloud book enabled: {eff:?}"
+    );
+    assert!(
+        eff.iter().any(|e| matches!(e, Effect::Search { .. })),
+        "expected parallel engine Search alongside cloud book query: {eff:?}"
+    );
+
+    // Cloud book hits first -> immediately stops engine search and acts.
+    let ep = sess.epoch;
+    let book_eff = sess.handle(
+        Input::Book {
+            epoch: ep,
+            res: xq_link_core::event::BookResult {
+                hit_uci: Some("h2e2".into()),
+                source: Some(xq_link_core::event::DecisionSource::CloudBook),
+                score_cp: Some(25),
+                note: None,
+            },
+        },
+        260,
+    );
+    assert!(
+        book_eff.iter().any(|e| matches!(e, Effect::StopSearch)),
+        "expected cloud book hit to stop parallel engine search: {book_eff:?}"
+    );
+    assert!(
+        book_eff
+            .iter()
+            .any(|e| matches!(e, Effect::Act { ref uci, .. } if uci == "h2e2")),
+        "expected cloud book hit to act immediately: {book_eff:?}"
+    );
+}

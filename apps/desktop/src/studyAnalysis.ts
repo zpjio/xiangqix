@@ -19,14 +19,23 @@ export function resolveStudyDebounceMs(
   msSinceLastFenChange: number,
   linkObserveActive: boolean,
 ): number {
-  if (linkObserveActive) return SYNC_STUDY_DEBOUNCE_MS;
+  if (linkObserveActive) {
+    // Vision debounce already filtered animation frames; launch single external moves
+    // promptly while still coalescing rapid multi-ply catch-up bursts.
+    return msSinceLastFenChange <= STUDY_RAPID_SCRUB_WINDOW_MS
+      ? SYNC_STUDY_DEBOUNCE_MS
+      : SYNC_STUDY_SINGLE_MOVE_DEBOUNCE_MS;
+  }
   return msSinceLastFenChange <= STUDY_RAPID_SCRUB_WINDOW_MS
     ? STUDY_RAPID_SCRUB_DEBOUNCE_MS
     : STUDY_SINGLE_STEP_DEBOUNCE_MS;
 }
 
-/** Debounce window (ms) for Link Observe position sync before launching budgeted analysis. */
-export const SYNC_STUDY_DEBOUNCE_MS = 250;
+/** Prompt debounce (ms) for a single settled external move during Link Observe. */
+export const SYNC_STUDY_SINGLE_MOVE_DEBOUNCE_MS = 75;
+
+/** Coalescing debounce window (ms) for rapid multi-move bursts during Link Observe. */
+export const SYNC_STUDY_DEBOUNCE_MS = 220;
 
 /** Standard budgeted search cap for Link Observe sync analysis. */
 export const SYNC_STUDY_STANDARD_MOVETIME_MS = 1200;

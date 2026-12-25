@@ -4,10 +4,10 @@ import {
   ArrowLeft,
   ArrowRight,
   Camera,
-  Crosshair,
   Eye,
   Link2,
   Lock,
+  PictureInPicture2,
   RefreshCw,
   RotateCw,
   ShieldAlert,
@@ -52,6 +52,7 @@ import {
   isLinkRecognitionReady,
   shouldAutoCloseLinkModal,
   useLiveLinkPreview,
+  type LinkModeSwitchResult,
 } from '../../hooks/useLinkController';
 import { buildGridLines, LinkCalibrateView } from './LinkCalibrateView';
 import {
@@ -198,13 +199,18 @@ export interface LinkModalProps {
     initialOurSide?: OurSideChoice,
   ) => Promise<void>;
   onStopLink: () => Promise<void>;
+  onResumeLink?: () => Promise<boolean>;
+  onEnterMiniMode?: () => void;
   onChangeOrientationPref?: (next: {
     orientationMode?: OrientationMode;
     ourSideChoice?: OurSideChoice;
   }) => void;
   onUpdateLinkConfig: (next: LinkConfig) => Promise<LinkConfig>;
   onChangeLinkMode: (mode: LinkMode) => Promise<LinkConfig>;
-  onSwitchLinkMode?: (mode: LinkMode) => Promise<boolean>;
+  onSwitchLinkMode?: (
+    mode: LinkMode,
+    options?: { acceptRisk?: boolean },
+  ) => Promise<LinkModeSwitchResult>;
   onAcceptAutoplayRisk: () => Promise<LinkConfig>;
   onConfirmAutoplaySession: (confirmed: boolean) => Promise<void>;
   onOpenCloudAccountModal: () => void;
@@ -224,6 +230,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   canLinkAutoPlay,
   onStartLink,
   onStopLink,
+  onResumeLink,
+  onEnterMiniMode,
   onChangeOrientationPref,
   onUpdateLinkConfig,
   onChangeLinkMode,
@@ -236,16 +244,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   onStatus,
   onClose,
 }) => {
-  const [tab, setTab] = useState<LinkModalTab>(
-    uiState.resyncPrompt ? 'calibrate' : (initialTab ?? 'setup'),
-  );
-
-  // Jump to calibrate when host nudges for FEN sync or when opened directly into calibrate.
-  useEffect(() => {
-    if (uiState.resyncPrompt) {
-      setTab('calibrate');
-    }
-  }, [uiState.resyncPrompt]);
+  const [tab, setTab] = useState<LinkModalTab>(initialTab ?? 'setup');
 
   useEffect(() => {
     if (initialTab) {
@@ -832,33 +831,14 @@ export const LinkModal: React.FC<LinkModalProps> = ({
     setPendingAutoPlayConfirm(false);
     try {
       const latest = uiStateRef.current;
-      let nextConfig: LinkConfig | null = null;
       if (latest.active && onSwitchLinkMode) {
-        await onSwitchLinkMode('auto_play');
+        await onSwitchLinkMode('auto_play', { acceptRisk: true });
       } else {
         await onAcceptAutoplayRisk();
         if (latest.active) {
           await onConfirmAutoplaySession(true);
         }
-        nextConfig = await onChangeLinkMode('auto_play');
-      }
-      let hasExplicitAutoMiniPref = false;
-      try {
-        hasExplicitAutoMiniPref = localStorage.getItem('xq_link_auto_mini_user_pref') === 'explicit';
-      } catch {
-        hasExplicitAutoMiniPref = false;
-      }
-      const effectiveConfig = nextConfig ?? linkConfig;
-      if (!effectiveConfig.autoMiniOnAutoPlay && !hasExplicitAutoMiniPref) {
-        try {
-          await onUpdateLinkConfig({
-            ...effectiveConfig,
-            mode: 'auto_play',
-            autoMiniOnAutoPlay: true,
-          });
-        } catch {
-          // ignore config persistence error
-        }
+        await onChangeLinkMode('auto_play');
       }
       if (latest.active) {
         if (isLinkRecognitionReady(uiStateRef.current)) {
@@ -981,17 +961,6 @@ export const LinkModal: React.FC<LinkModalProps> = ({
   const miniReady = uiState.active
     ? Boolean(uiState.diagnostics?.piecesReady)
     : Boolean(miniPreview?.piecesReady);
-  const miniConf = uiState.active
-    ? uiState.confidencePct
-    : (miniPreview?.confidencePct ?? null);
-  const miniProblemCount = uiState.active
-    ? (uiState.diagnostics?.diagnosis?.problemSquares?.length ?? 0)
-    : (miniPreview?.diagnosis?.problemSquares?.length ?? 0);
-  const miniStepReady =
-    miniReady && miniProblemCount === 0 && (miniConf === null || miniConf >= 85);
-  const needsCalibrateAttention = Boolean(
-    uiState.resyncPrompt || (uiState.active && activeMiniPreview && !miniStepReady),
-  );
   const instantPreviewBase64 =
     activeMiniPreview?.jpegBase64 ?? selectedWindowCandidate?.thumbnailBase64 ?? null;
   const hasActiveModel = models.some((m) => m.active);
@@ -1023,7 +992,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 <span>返回</span>
               </button>
               <h2 className="font-serif-sc font-bold text-base xq-text-primary shrink-0">
-                {tab === 'calibrate' ? '棋盘校准与纠错' : '识别与高级设置'}
+                {tab === 'calibrate' ? '手动校准（高级）' : '识别与高级设置'}
               </h2>
             </>
           ) : (
@@ -1058,31 +1027,15 @@ export const LinkModal: React.FC<LinkModalProps> = ({
 
         <div className="flex items-center gap-1.5 shrink-0">
           {tab === 'setup' && (
-            <>
-              {needsCalibrateAttention && (
-                <button
-                  type="button"
-                  onClick={() => setTab('calibrate')}
-                  className="px-2.5 py-1 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Crosshair className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
-                  <span>校准纠错</span>
-                  <span
-                    className="w-1.5 h-1.5 rounded-full bg-[var(--xq-accent-gold)]"
-                    aria-hidden="true"
-                  />
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setTab('advanced')}
-                className="px-2.5 py-1 rounded-md xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-canvas)] text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-                title={hasActiveModel ? '高级设置（AI 视觉模型已启用）' : '高级设置'}
-              >
-                <SlidersHorizontal className="w-3.5 h-3.5" />
-                <span>高级设置</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => setTab('advanced')}
+              className="px-2.5 py-1 rounded-md xq-text-secondary hover:text-[var(--xq-text-primary)] hover:bg-[var(--xq-bg-canvas)] text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              title={hasActiveModel ? '高级设置（AI 视觉模型已启用）' : '高级设置'}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <span>高级设置</span>
+            </button>
           )}
           <button
             type="button"
@@ -1253,18 +1206,16 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                           <RefreshCw className={`w-3 h-3 ${miniPreviewLoading ? 'animate-spin' : ''}`} />
                         </button>
                       )}
-                      <button
-                        type="button"
-                        onClick={() => setTab('calibrate')}
-                        className={`px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-0.5 cursor-pointer ${
-                          cameraNeedsCornerCalibration
-                            ? 'xq-btn-primary'
-                            : 'xq-text-muted hover:text-[var(--xq-text-primary)]'
-                        }`}
-                      >
-                        <span>{cameraNeedsCornerCalibration ? '标定四角' : '识别不准？校准'}</span>
-                        {cameraNeedsCornerCalibration && <ArrowRight className="w-3 h-3" />}
-                      </button>
+                      {cameraNeedsCornerCalibration && (
+                        <button
+                          type="button"
+                          onClick={() => setTab('calibrate')}
+                          className="px-2 py-0.5 rounded text-[0.68rem] inline-flex items-center gap-0.5 cursor-pointer xq-btn-primary"
+                        >
+                          <span>标定四角</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1466,13 +1417,76 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                         </button>
                       </div>
                     )}
+                    {!isSwitchingTarget && (
+                      <div className="grid grid-cols-2 gap-2">
+                        {!isObserveOnlyTarget && onSwitchLinkMode && (
+                          <button
+                            type="button"
+                            disabled={starting}
+                            onClick={() => {
+                              const nextMode: LinkMode =
+                                uiState.mode === 'auto_play' ? 'observe' : 'auto_play';
+                              if (nextMode === 'auto_play') {
+                                if (!canLinkAutoPlay) {
+                                  requireAccount(
+                                    canLinkObserve
+                                      ? '自动走棋为付费会员功能，请升级会员后启用'
+                                      : '自动走棋需登录并升级付费会员',
+                                  );
+                                  return;
+                                }
+                                if (linkConfig.autoplayRiskAck?.status === 'none') {
+                                  setPendingAutoPlayConfirm(true);
+                                  return;
+                                }
+                              }
+                              void onSwitchLinkMode(nextMode).then((res) => {
+                                if (res === 'needs_risk_ack') {
+                                  setPendingAutoPlayConfirm(true);
+                                } else if (res === 'ok') {
+                                  onCloseRef.current();
+                                }
+                              });
+                            }}
+                            className="py-2 px-3 rounded-xl xq-btn-secondary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+                          >
+                            {uiState.mode === 'auto_play' ? (
+                              <>
+                                <Eye className="w-3.5 h-3.5 text-[var(--xq-accent-jade)]" />
+                                <span>切换为观棋</span>
+                              </>
+                            ) : (
+                              <>
+                                {canLinkAutoPlay ? (
+                                  <Zap className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                                ) : (
+                                  <Lock className="w-3.5 h-3.5 text-[var(--xq-accent-gold)]" />
+                                )}
+                                <span>切换为自动走棋</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                        {onEnterMiniMode && (
+                          <button
+                            type="button"
+                            disabled={starting}
+                            onClick={() => onEnterMiniMode()}
+                            className={`py-2 px-3 rounded-xl xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 ${
+                              isObserveOnlyTarget || !onSwitchLinkMode ? 'col-span-2' : ''
+                            }`}
+                          >
+                            <PictureInPicture2 className="w-3.5 h-3.5" />
+                            <span>进入迷你浮窗</span>
+                          </button>
+                        )}
+                      </div>
+                    )}
                     <button
                       type="button"
                       disabled={starting}
                       onClick={() => void onStopLink()}
-                      className={`w-full py-2 px-4 rounded-xl text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 ${
-                        isSwitchingTarget ? 'xq-btn-secondary' : 'xq-btn-danger py-2.5 text-sm'
-                      }`}
+                      className="w-full py-2 px-4 rounded-xl xq-btn-secondary hover:text-[var(--xq-accent-crimson)] hover:border-[var(--xq-accent-crimson)]/45 text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
                     >
                       <Square className="w-3.5 h-3.5" />
                       <span>断开连线</span>
@@ -1606,6 +1620,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
             onChangeOrientationPref={onChangeOrientationPref}
             onRefreshProfiles={refreshProfiles}
             onBackToSetup={() => setTab('setup')}
+            onResumeLink={onResumeLink}
             onSynced={onClose}
             onStatus={onStatus}
           />
@@ -1628,6 +1643,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
               }}
               onRefreshModels={refreshModels}
               onRefreshProfiles={refreshProfiles}
+              onOpenCalibrate={() => setTab('calibrate')}
               onStatus={onStatus}
             />
           </div>

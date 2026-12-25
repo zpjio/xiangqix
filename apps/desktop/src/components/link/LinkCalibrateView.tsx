@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   Flag,
+  Play,
   RefreshCw,
   RotateCcw,
   X,
@@ -63,6 +64,7 @@ export interface LinkCalibrateViewProps {
   }) => void;
   onRefreshProfiles?: () => Promise<void>;
   onBackToSetup?: () => void;
+  onResumeLink?: () => Promise<boolean>;
   onSynced?: () => void;
   onStatus: (msg: string) => void;
 }
@@ -150,22 +152,24 @@ function solveHomographyFrom4Corners(
   };
 }
 
-const PIECE_PICK_OPTIONS: { code: string | null; label: string; camp: 'empty' | 'red' | 'black' }[] = [
-  { code: null, label: '空', camp: 'empty' },
-  { code: 'K', label: '帅', camp: 'red' },
-  { code: 'A', label: '仕', camp: 'red' },
-  { code: 'B', label: '相', camp: 'red' },
-  { code: 'N', label: '马', camp: 'red' },
-  { code: 'R', label: '车', camp: 'red' },
-  { code: 'C', label: '炮', camp: 'red' },
-  { code: 'P', label: '兵', camp: 'red' },
-  { code: 'k', label: '将', camp: 'black' },
-  { code: 'a', label: '士', camp: 'black' },
-  { code: 'b', label: '象', camp: 'black' },
-  { code: 'n', label: '马', camp: 'black' },
-  { code: 'r', label: '车', camp: 'black' },
-  { code: 'c', label: '炮', camp: 'black' },
-  { code: 'p', label: '卒', camp: 'black' },
+const RED_PIECE_PICK_OPTIONS: { code: string; label: string }[] = [
+  { code: 'K', label: '帅' },
+  { code: 'A', label: '仕' },
+  { code: 'B', label: '相' },
+  { code: 'N', label: '马' },
+  { code: 'R', label: '车' },
+  { code: 'C', label: '炮' },
+  { code: 'P', label: '兵' },
+];
+
+const BLACK_PIECE_PICK_OPTIONS: { code: string; label: string }[] = [
+  { code: 'k', label: '将' },
+  { code: 'a', label: '士' },
+  { code: 'b', label: '象' },
+  { code: 'n', label: '马' },
+  { code: 'r', label: '车' },
+  { code: 'c', label: '炮' },
+  { code: 'p', label: '卒' },
 ];
 
 export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
@@ -184,6 +188,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   onChangeOrientationPref,
   onRefreshProfiles,
   onBackToSetup,
+  onResumeLink,
   onSynced,
   onStatus,
 }) => {
@@ -196,8 +201,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const orientMode = onChangeOrientationPref ? uiState.orientationMode : fallbackOrientMode;
   const ourSideChoice = onChangeOrientationPref ? uiState.ourSideChoice : fallbackOurSide;
   const [busy, setBusy] = useState(false);
-  const [showPiecesOverlay, setShowPiecesOverlay] = useState(false);
-  const autoOpenedOverlayRef = useRef(false);
+  const [showPiecesOverlay, setShowPiecesOverlay] = useState(true);
   const [editingSquare, setEditingSquare] = useState<{ square: string; reason?: string } | null>(
     null,
   );
@@ -207,7 +211,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   >(null);
   const draggingCornerRef = useRef<number | null>(null);
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const [showAdvanced, setShowAdvanced] = useState(true);
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [feedback, setFeedback] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [hasCorrectedSquare, setHasCorrectedSquare] = useState(false);
   const [visionSampleState, setVisionSampleState] = useState<'idle' | 'submitting' | 'sent'>('idle');
@@ -345,16 +349,6 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           uiState.diagnostics.recognizer !== 'none',
       )
     : Boolean(staticPreview?.hasDetector);
-
-  useEffect(() => {
-    if (gridLocked && !activePiecesReady && displayFen && !autoOpenedOverlayRef.current) {
-      autoOpenedOverlayRef.current = true;
-      setShowPiecesOverlay(true);
-    }
-    if (activePiecesReady) {
-      autoOpenedOverlayRef.current = false;
-    }
-  }, [gridLocked, activePiecesReady, displayFen]);
 
   const effectiveOurSide: 'red' | 'black' =
     ourSideChoice === 'auto'
@@ -641,6 +635,7 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
   const reidentify = async (resetTemplates: boolean) => {
     setBusy(true);
     setFeedback(null);
+    const wasPaused = uiState.sessionState === 'paused';
     try {
       const res = await linkResyncVision(
         showOurSideSelector ? ourSideChoice : undefined,
@@ -653,11 +648,27 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
         'ok',
         resetTemplates
           ? `已重置棋子模板并重新识别（${orientText}）`
-          : `已重新识别外部画面（${orientText}）并同步`,
+          : wasPaused && showOurSideSelector
+            ? `已重新识别当前画面（${orientText}），核对无误后点击下方「确认并继续」`
+            : `已重新识别外部画面（${orientText}）并同步`,
       );
-      onSynced?.();
+      if (!wasPaused) {
+        onSynced?.();
+      }
     } catch (e) {
       setNotice('err', `${resetTemplates ? '重置模板' : '重新识别'}失败：${String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleConfirmAndResume = async () => {
+    setBusy(true);
+    try {
+      if (onResumeLink) {
+        await onResumeLink();
+      }
+      onSynced?.();
     } finally {
       setBusy(false);
     }
@@ -1231,15 +1242,30 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
 
           <div className="flex items-center gap-2 pt-0.5">
             {uiState.active ? (
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void reidentify(false)}
-                className="w-full px-3 py-1.5 rounded-md xq-btn-primary text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
-                <span>重新识别</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void reidentify(false)}
+                  className={`flex-1 px-3 py-1.5 rounded-md text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 ${
+                    uiState.sessionState === 'paused' ? 'xq-btn-secondary' : 'xq-btn-primary'
+                  }`}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} />
+                  <span>重新识别</span>
+                </button>
+                {uiState.sessionState === 'paused' && onResumeLink && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleConfirmAndResume()}
+                    className="flex-1 px-3 py-1.5 rounded-md xq-btn-engine-on text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45"
+                  >
+                    <Play className="w-3.5 h-3.5 fill-current" />
+                    <span>{showOurSideSelector ? '确认并继续走棋' : '确认并继续观棋'}</span>
+                  </button>
+                )}
+              </>
             ) : (
               <button
                 type="button"
@@ -1295,8 +1321,8 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               {(
                 [
                   { id: 'auto', label: '自动' },
-                  { id: 'red_bottom', label: '红下' },
-                  { id: 'black_bottom', label: '黑下' },
+                  { id: 'red_bottom', label: '红方在下' },
+                  { id: 'black_bottom', label: '黑方在下' },
                 ] as const
               ).map((opt) => (
                 <button
@@ -1322,9 +1348,9 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
               <div className="inline-flex rounded-md border xq-border bg-[var(--xq-bg-canvas)] p-0.5 gap-0.5">
                 {(
                   [
-                    { id: 'auto', label: '跟随下方' },
-                    { id: 'red', label: '执红' },
-                    { id: 'black', label: '执黑' },
+                    { id: 'auto', label: '底部归我方' },
+                    { id: 'red', label: '我执红' },
+                    { id: 'black', label: '我执黑' },
                   ] as const
                 ).map((opt) => (
                   <button
@@ -1346,43 +1372,68 @@ export const LinkCalibrateView: React.FC<LinkCalibrateViewProps> = ({
           )}
         </div>
 
-        {/* 3. 选中棋子纠错器（仅点选画布棋子或定位待核对棋子时出现） */}
-        {showPiecesOverlay && !adjustingGrid && editingSquare && (
-          <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold xq-text-primary truncate">
-                {`修正选中棋子${editingSquare.reason ? ` · ${editingSquare.reason}` : ''}`}
-              </span>
-              <button
-                type="button"
-                onClick={() => setEditingSquare(null)}
-                className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0"
-                aria-label="取消选中"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
+        {/* 3. 选中棋子纠错器（红黑双行分组 + 独立设为空格） */}
+        {showPiecesOverlay && !adjustingGrid && editingSquare && (() => {
+          const editingCell = intersections.find((c) => c.square === editingSquare.square);
+          const currentLabel = editingCell?.piece
+            ? `${editingCell.piece.camp === 'red' ? '红' : '黑'}${editingCell.piece.label}`
+            : '空格';
+          return (
+            <div className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-3 space-y-2 shrink-0">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold xq-text-primary truncate">
+                  {`当前识别：${currentLabel}${editingSquare.reason ? ` · ${editingSquare.reason}` : ''}`}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void applySquareCorrection(editingSquare.square, null)}
+                    className="px-2 py-0.5 rounded border xq-border text-[0.7rem] xq-text-secondary hover:bg-[var(--xq-bg-canvas)] cursor-pointer disabled:opacity-45"
+                  >
+                    设为空格
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditingSquare(null)}
+                    className="xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0"
+                    aria-label="取消选中"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-7 gap-1">
+                  {RED_PIECE_PICK_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
+                      className="py-1 rounded border xq-border text-xs text-center cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 text-[var(--xq-accent-crimson)] font-semibold"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="grid grid-cols-7 gap-1">
+                  {BLACK_PIECE_PICK_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.code}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
+                      className="py-1 rounded border xq-border text-xs text-center cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 xq-text-primary font-semibold"
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
-            <div className="grid grid-cols-5 gap-1">
-              {PIECE_PICK_OPTIONS.map((opt) => (
-                <button
-                  key={opt.code ?? 'empty'}
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void applySquareCorrection(editingSquare.square, opt.code)}
-                  className={`py-1 rounded border xq-border text-xs text-center cursor-pointer hover:bg-[var(--xq-bg-canvas)] disabled:opacity-45 ${
-                    opt.camp === 'red'
-                      ? 'text-[var(--xq-accent-crimson)] font-semibold'
-                      : opt.camp === 'black'
-                        ? 'xq-text-primary font-semibold'
-                        : 'xq-text-muted'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
+          );
+        })()}
 
         {feedback && (
           <div

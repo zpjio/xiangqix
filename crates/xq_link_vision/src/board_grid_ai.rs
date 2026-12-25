@@ -138,6 +138,7 @@ pub fn decode_board_grid_outputs(
 #[cfg(feature = "ai")]
 mod tract_grid_impl {
     use std::path::Path;
+    use std::sync::Arc;
 
     use tract_onnx::prelude::*;
 
@@ -145,7 +146,7 @@ mod tract_grid_impl {
         decode_board_grid_outputs, BoardGridBackend, BoardGridPrediction,
         DEFAULT_BOARD_GRID_CROP_SCALE, DEFAULT_BOARD_GRID_INPUT,
     };
-    use crate::geometry::{sample_board_cells_rectified_nchw, BoardGeometry, Orientation};
+    use crate::geometry::{sample_board_cells_rectified_nchw_into, BoardGeometry, Orientation};
     use crate::image::RgbaFrame;
     use crate::VisionError;
 
@@ -156,6 +157,8 @@ mod tract_grid_impl {
         input_dim: usize,
         crop_scale: f64,
         plan: TractPlan,
+        /// Reusable aligned `[90, 3, dim, dim]` input tensor to avoid ~4.4 MB per-frame allocs.
+        input_tensor: Arc<Tensor>,
     }
 
     impl TractBoardGridRecognizer {
@@ -180,12 +183,17 @@ mod tract_grid_impl {
                 .map_err(|e| VisionError::Detector(format!("optimize grid onnx: {e}")))?
                 .into_runnable()
                 .map_err(|e| VisionError::Detector(format!("runnable grid onnx: {e}")))?;
+            let input_tensor = Arc::new(
+                Tensor::zero::<f32>(&[90, 3, input_dim, input_dim])
+                    .map_err(|e| VisionError::Detector(format!("alloc grid input tensor: {e}")))?,
+            );
 
             Ok(Self {
                 model_id: model_id.into(),
                 input_dim,
                 crop_scale: DEFAULT_BOARD_GRID_CROP_SCALE,
                 plan,
+                input_tensor,
             })
         }
     }
@@ -205,14 +213,23 @@ mod tract_grid_impl {
                 return Err(VisionError::InvalidImage("empty frame".into()));
             }
             let dim = self.input_dim;
-            let data =
-                sample_board_cells_rectified_nchw(frame, geom, orientation, dim, self.crop_scale);
-            let input = tract_ndarray::Array4::from_shape_vec((90, 3, dim, dim), data)
-                .map_err(|e| VisionError::Detector(e.to_string()))?
-                .into_tensor();
+            {
+                let tensor = Arc::make_mut(&mut self.input_tensor);
+                let buf = tensor
+                    .as_slice_mut::<f32>()
+                    .map_err(|e| VisionError::Detector(e.to_string()))?;
+                sample_board_cells_rectified_nchw_into(
+                    frame,
+                    geom,
+                    orientation,
+                    dim,
+                    self.crop_scale,
+                    buf,
+                );
+            }
             let outputs = self
                 .plan
-                .run(tvec!(input.into()))
+                .run(tvec!(TValue::Const(Arc::clone(&self.input_tensor))))
                 .map_err(|e| VisionError::Detector(format!("grid onnx inference: {e}")))?;
             if outputs.len() < 4 {
                 return Err(VisionError::Detector(format!(

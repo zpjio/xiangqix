@@ -415,6 +415,11 @@ impl LinkState {
                     validated.derived_recognition_strategy(),
                 ));
                 rt.slot.wake();
+                let shared_with_study =
+                    validated.sync_board && validated.sync_study_analysis == Some(true);
+                let _ = rt
+                    .engine_tx
+                    .send(EngineWorkerMsg::SetSharedWithStudy(shared_with_study));
                 let _ = rt.book_tx.send(BookWorkerMsg::UpdateConfig {
                     config: Box::new(validated.clone()),
                 });
@@ -639,8 +644,13 @@ impl LinkState {
             .ok()
             .and_then(|g| g.clone());
         let prewarm_engine = config.mode == LinkMode::AutoPlay;
-        let (engine_tx, engine_handle) =
-            spawn_engine_worker(engine_state, input_tx.clone(), prewarm_engine)?;
+        let shared_with_study = config.sync_board && config.sync_study_analysis == Some(true);
+        let (engine_tx, engine_handle) = spawn_engine_worker(
+            engine_state,
+            input_tx.clone(),
+            prewarm_engine,
+            shared_with_study,
+        )?;
         let (book_tx, book_handle) = match spawn_book_worker(
             Self::books_dir(&app)?,
             builtin_book,
@@ -699,6 +709,7 @@ impl LinkState {
             recognizer,
             vision_rx,
             stop_flag.clone(),
+            self.preview_enabled.clone(),
             slot.clone(),
             self.last_snapshot.clone(),
             input_tx.clone(),
@@ -1104,12 +1115,59 @@ fn record_vision_snapshot(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn record_vision_snapshot_fast(
+    last_snapshot: &Arc<Mutex<Option<LastVisionSnapshot>>>,
+    snapshot_seq: &mut u64,
+    frame: Arc<RgbaFrame>,
+    screen_map: ScreenMap,
+    geom: Option<BoardGeometry>,
+    has_templates: bool,
+    has_detector: bool,
+    obs: &xq_link_vision::Observation,
+    capture_health: xq_link_capture::CaptureHealth,
+) {
+    let rec_name = recognizer_label(obs.source, has_detector);
+    let ready = obs.mean_confidence >= 0.40 && obs.min_confidence > 0.05;
+    if let Ok(mut sg) = last_snapshot.lock() {
+        let (prev_fen, prev_pcount, prev_diag) = sg
+            .as_ref()
+            .map(|s| {
+                (
+                    s.recognized_fen.clone(),
+                    s.recognized_piece_count,
+                    s.diagnosis.clone(),
+                )
+            })
+            .unwrap_or((None, None, None));
+        *snapshot_seq = snapshot_seq.wrapping_add(1);
+        *sg = Some(LastVisionSnapshot {
+            seq: *snapshot_seq,
+            frame,
+            geometry: geom,
+            backend: "native".to_string(),
+            has_templates,
+            mean_confidence: obs.mean_confidence,
+            pieces_ready: ready && prev_fen.is_some(),
+            is_animating: obs.quality.is_animating,
+            recognized_fen: prev_fen,
+            recognized_piece_count: prev_pcount,
+            orientation: Some(obs.orientation),
+            recognizer: rec_name,
+            screen_map,
+            diagnosis: prev_diag,
+            capture_health,
+        });
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn spawn_vision_thread(
     app: AppHandle,
     cache_key: String,
     mut recognizer: HybridRecognizer,
     vision_rx: crossbeam_channel::Receiver<VisionControlMsg>,
     stop_flag: Arc<AtomicBool>,
+    preview_enabled: Arc<AtomicBool>,
     slot: Arc<LatestFrameSlot>,
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
     input_tx: Sender<Input>,
@@ -1119,12 +1177,19 @@ fn spawn_vision_thread(
         .spawn(move || {
             let mut board_misses = 0u32;
             let mut snapshot_seq = 0u64;
+            let mut last_full_diag_at: Option<Instant> = None;
+            // Negative cache for skin-template disk probes: avoid scanning `template_cache`
+            // on every frame when mid-game / AI-only mode has no matching disk cache.
+            let mut last_missed_skin_probe: Option<Option<u64>> = None;
             let driver = default_driver();
 
             while !stop_flag.load(Ordering::Relaxed) {
                 while let Ok(msg) = vision_rx.try_recv() {
                     match msg {
-                        VisionControlMsg::Templates(bank) => recognizer.set_templates(bank),
+                        VisionControlMsg::Templates(bank) => {
+                            last_missed_skin_probe = None;
+                            recognizer.set_templates(bank);
+                        }
                         VisionControlMsg::Orientation(o) => {
                             recognizer.set_orientation_override(o);
                             let latest = last_snapshot.lock().ok().and_then(|sg| {
@@ -1166,7 +1231,10 @@ fn spawn_vision_thread(
                             }
                         }
                         VisionControlMsg::Strategy(s) => recognizer.set_strategy(s),
-                        VisionControlMsg::AiModels(models) => models.apply_to(&mut recognizer),
+                        VisionControlMsg::AiModels(models) => {
+                            last_missed_skin_probe = None;
+                            models.apply_to(&mut recognizer);
+                        }
                         VisionControlMsg::ExpectedBoard(fen) => {
                             recognizer.set_expected_board(fen.as_deref());
                         }
@@ -1187,6 +1255,7 @@ fn spawn_vision_thread(
                             let res = match latest {
                                 Some((frame, screen_map)) => {
                                     if reset_templates {
+                                        last_missed_skin_probe = None;
                                         clear_cached_templates(&app, &cache_key);
                                     }
                                     let mut obs_res = recognizer.smart_reidentify_frame(
@@ -1457,11 +1526,17 @@ fn spawn_vision_thread(
                 let frame = cf.frame;
                 let mut obs_res = recognizer.process_frame(&frame, cf.ts_ms);
                 if let Ok(ref obs) = obs_res {
-                    if try_load_compatible_skin_cache(&app, &cache_key, &mut recognizer, obs) {
-                        obs_res = recognizer.process_frame(&frame, cf.ts_ms);
+                    if last_missed_skin_probe != Some(obs.skin_fingerprint) {
+                        if try_load_compatible_skin_cache(&app, &cache_key, &mut recognizer, obs) {
+                            last_missed_skin_probe = None;
+                            obs_res = recognizer.process_frame(&frame, cf.ts_ms);
+                        } else {
+                            last_missed_skin_probe = Some(obs.skin_fingerprint);
+                        }
                     }
                 }
                 if let Some(bank) = recognizer.take_templates_if_dirty() {
+                    last_missed_skin_probe = None;
                     save_cached_templates(&app, &cache_key, &bank);
                 }
                 let has_templates = recognizer.templates().is_some_and(|b| b.is_usable());
@@ -1472,19 +1547,42 @@ fn spawn_vision_thread(
                     .ok()
                     .or_else(|| recognizer.last_geometry().cloned());
 
-                record_vision_snapshot(
-                    &last_snapshot,
-                    &mut snapshot_seq,
-                    frame,
-                    map,
-                    geom,
-                    has_templates,
-                    has_detector,
-                    &recognizer,
-                    &obs_res,
-                    None,
-                    cf.health,
-                );
+                let need_full_diag = preview_enabled.load(Ordering::Relaxed)
+                    || last_full_diag_at
+                        .map_or(true, |t| t.elapsed() >= Duration::from_millis(900))
+                    || match &obs_res {
+                        Err(_) => true,
+                        Ok(obs) => obs.mean_confidence < 0.70 || obs.min_confidence <= 0.05,
+                    };
+
+                if need_full_diag {
+                    last_full_diag_at = Some(Instant::now());
+                    record_vision_snapshot(
+                        &last_snapshot,
+                        &mut snapshot_seq,
+                        frame,
+                        map,
+                        geom,
+                        has_templates,
+                        has_detector,
+                        &recognizer,
+                        &obs_res,
+                        None,
+                        cf.health,
+                    );
+                } else if let Ok(ref obs) = obs_res {
+                    record_vision_snapshot_fast(
+                        &last_snapshot,
+                        &mut snapshot_seq,
+                        frame,
+                        map,
+                        geom,
+                        has_templates,
+                        has_detector,
+                        obs,
+                        cf.health,
+                    );
+                }
 
                 match obs_res {
                     Ok(obs) => {

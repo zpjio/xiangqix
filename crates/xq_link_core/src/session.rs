@@ -618,6 +618,8 @@ impl Session {
                     }
                     EngineEvent::BestMove { uci, ponder } => {
                         self.clear_search_state();
+                        self.book_query_deadline_ms = None;
+                        self.pending_book_fallback = false;
                         self.engine_error_retries = 0;
                         self.last_ponder_hint = ponder.clone();
                         if self.state == SessionState::Tracking
@@ -857,6 +859,12 @@ impl Session {
                     self.tracker.verifying = None;
                     self.emit_state(effects, None);
                     self.emit_rate(effects);
+                    if self.state != SessionState::Tracking && self.auto_reidentify_cooled(now_ms) {
+                        self.last_auto_reidentify_ms = Some(now_ms);
+                        effects.push(Effect::AutoReidentify {
+                            reset_templates: false,
+                        });
+                    }
                     if self.state == SessionState::Tracking && self.wants_stm_analysis() {
                         self.begin_our_turn(now_ms, effects);
                     }
@@ -968,6 +976,8 @@ impl Session {
                 our_side,
                 orientation,
             } => {
+                let stay_paused =
+                    self.state == SessionState::Paused && self.config.mode == LinkMode::AutoPlay;
                 if self.tracker.synced && !self.tracker.history.is_empty() {
                     let orient_matches =
                         orientation.map_or(true, |o| o == self.tracker.orientation);
@@ -1005,13 +1015,11 @@ impl Session {
                                     self.tracker.try_soft_reconcile(&last_obs, now_ms)
                                 {
                                     if matches!(action, TrackerAction::None) {
-                                        self.state = SessionState::Tracking;
-                                        self.paused_from = None;
                                         self.sync_wait_frames = 0;
                                         self.sync_nudge_emitted = false;
                                         self.sync_auto_reidentify_attempts = 0;
                                         let analyze = self.wants_stm_analysis();
-                                        self.phase = Some(if analyze {
+                                        let next_phase = Some(if analyze {
                                             TurnPhase::OurTurn
                                         } else {
                                             TurnPhase::OpponentTurn
@@ -1034,14 +1042,41 @@ impl Session {
                                             by_us: false,
                                             confidence_pct: conf_pct,
                                         }));
-                                        self.emit_state(
-                                            effects,
-                                            Some("已对齐当前对局，保留历史着法".into()),
-                                        );
-                                        self.emit_rate(effects);
-                                        if analyze {
-                                            self.begin_our_turn(now_ms, effects);
+                                        if stay_paused {
+                                            self.state = SessionState::Paused;
+                                            self.phase = next_phase;
+                                            self.paused_from =
+                                                Some((SessionState::Tracking, next_phase));
+                                            self.emit_state(
+                                                effects,
+                                                Some(
+                                                    "已对齐当前盘面，确认无误后点击「继续走棋」"
+                                                        .into(),
+                                                ),
+                                            );
+                                            self.emit_rate(effects);
+                                        } else {
+                                            self.state = SessionState::Tracking;
+                                            self.paused_from = None;
+                                            self.phase = next_phase;
+                                            self.emit_state(
+                                                effects,
+                                                Some("已对齐当前对局，保留历史着法".into()),
+                                            );
+                                            self.emit_rate(effects);
+                                            if analyze {
+                                                self.begin_our_turn(now_ms, effects);
+                                            }
                                         }
+                                    } else if stay_paused {
+                                        // Refresh board state while staying safely paused in AutoPlay.
+                                        self.apply_full_resync(
+                                            &fen,
+                                            our_side,
+                                            orientation,
+                                            now_ms,
+                                            effects,
+                                        );
                                     } else {
                                         self.state = SessionState::Tracking;
                                         self.paused_from = None;
@@ -1219,18 +1254,18 @@ impl Session {
                     ),
                     Some(_) => (None, xq_rules::Color::Red),
                 };
+                let stay_paused =
+                    self.state == SessionState::Paused && self.config.mode == LinkMode::AutoPlay;
                 self.tracker.our_side_override = side_override;
                 self.tracker.force_resync(pos.clone(), side, orient);
                 self.tracker.mark_stm_uncertain_if_unknown();
-                self.state = SessionState::Tracking;
-                self.paused_from = None;
                 self.sync_wait_frames = 0;
                 self.sync_nudge_emitted = false;
                 self.sync_auto_reidentify_attempts = 0;
                 self.tracking_auto_reidentify_attempts = 0;
                 self.last_auto_reidentify_ms = None;
                 let analyze = self.wants_stm_analysis();
-                self.phase = Some(if analyze {
+                let next_phase = Some(if analyze {
                     TurnPhase::OurTurn
                 } else {
                     TurnPhase::OpponentTurn
@@ -1251,10 +1286,24 @@ impl Session {
                     by_us: false,
                     confidence_pct: None,
                 }));
-                self.emit_state(effects, Some("已重新同步当前画面".into()));
-                self.emit_rate(effects);
-                if analyze {
-                    self.begin_our_turn(now_ms, effects);
+                if stay_paused {
+                    self.state = SessionState::Paused;
+                    self.phase = next_phase;
+                    self.paused_from = Some((SessionState::Tracking, next_phase));
+                    self.emit_state(
+                        effects,
+                        Some("已对齐当前盘面，确认无误后点击「继续走棋」".into()),
+                    );
+                    self.emit_rate(effects);
+                } else {
+                    self.state = SessionState::Tracking;
+                    self.paused_from = None;
+                    self.phase = next_phase;
+                    self.emit_state(effects, Some("已重新同步当前画面".into()));
+                    self.emit_rate(effects);
+                    if analyze {
+                        self.begin_our_turn(now_ms, effects);
+                    }
                 }
             } else {
                 effects.push(Effect::Emit(LinkEvent::Warning {
@@ -1836,7 +1885,6 @@ impl Session {
                     && self.try_start_autoplay_self_heal(
                         PauseReason::MoveRejectedByClient,
                         reason.clone(),
-                        format!("{reason}，正在静默重新识别外部局面以排查盘面偏移"),
                         now_ms,
                         effects,
                     )
@@ -2025,18 +2073,29 @@ impl Session {
         let ply = self.tracker.history.len() as u32;
         if self.config.use_opening_book && ply <= self.config.advanced.book_max_ply {
             self.phase = Some(TurnPhase::Deciding);
-            self.pending_book_fallback = true;
-            self.book_query_deadline_ms = Some(
-                now_ms
-                    .saturating_add(self.config.advanced.cloud_timeout_ms.max(500))
-                    .saturating_add(1_500),
-            );
+            let parallel_engine = self.config.advanced.use_cloud_book;
+            self.pending_book_fallback = !parallel_engine;
+            self.book_query_deadline_ms = if parallel_engine {
+                None
+            } else {
+                Some(
+                    now_ms
+                        .saturating_add(self.config.advanced.cloud_timeout_ms.max(500))
+                        .saturating_add(1_500),
+                )
+            };
             effects.push(Effect::QueryBook {
                 epoch: self.epoch,
                 fen: cur_fen,
                 ply,
             });
-            self.emit_state(effects, None);
+            if parallel_engine {
+                // Start engine search in parallel with cloud book HTTP lookup so
+                // cloud misses/timeouts never stall AutoPlay by 500-800ms.
+                self.start_engine_search(now_ms, effects);
+            } else {
+                self.emit_state(effects, None);
+            }
             return;
         }
 
@@ -2124,8 +2183,7 @@ impl Session {
                 self.emit_rate(effects);
             } else if self.try_start_autoplay_self_heal(
                 PauseReason::Manual,
-                format!("引擎输出非法着法 {uci}，重新识别后盘面无变化或未恢复，已暂停自动走棋"),
-                format!("引擎输出非法着法 {uci}，正在静默重新识别外部局面"),
+                "外部局面与当前盘面不一致，已暂停自动走棋；确认后点击「继续走棋」".into(),
                 now_ms,
                 effects,
             ) {
@@ -2249,7 +2307,6 @@ impl Session {
         &mut self,
         fallback_pause_reason: PauseReason,
         fallback_warning: String,
-        trigger_warning: String,
         now_ms: u64,
         effects: &mut Vec<Effect>,
     ) -> bool {
@@ -2285,13 +2342,8 @@ impl Session {
         effects.push(Effect::AutoReidentify {
             reset_templates: false,
         });
-        effects.push(Effect::Emit(LinkEvent::Warning {
-            message: trigger_warning,
-        }));
-        self.emit_state(
-            effects,
-            Some("着法与外部盘面可能不同步，正在静默重新识别局面".into()),
-        );
+        // Keep self-healing genuinely silent: do not spam internal jargon to the user banner.
+        self.emit_state(effects, None);
         self.emit_rate(effects);
         true
     }
@@ -2805,8 +2857,7 @@ impl Session {
         {
             if self.try_start_autoplay_self_heal(
                 PauseReason::VerificationFailed,
-                format!("无法启动走棋回验（{e}），重新识别后仍未恢复，已暂停自动走棋"),
-                format!("无法启动走棋回验（{e}），正在静默重新识别外部局面"),
+                "外部局面发生变化，已暂停自动走棋；确认后点击「继续走棋」".into(),
                 now_ms,
                 effects,
             ) {

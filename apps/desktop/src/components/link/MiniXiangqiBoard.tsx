@@ -8,6 +8,9 @@ export interface MiniXiangqiBoardProps {
   useTraditionalChar?: boolean;
   lastMove?: { from: Position; to: Position } | null;
   recommendedMove?: { from: Position; to: Position; notation?: string } | null;
+  arrowVariant?: 'observe' | 'autoplay';
+  ourSide?: Camp | null;
+  paused?: boolean;
   waitingLabel?: string | null;
 }
 
@@ -175,10 +178,19 @@ export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = React.memo(({
   useTraditionalChar = true,
   lastMove = null,
   recommendedMove = null,
+  arrowVariant = 'observe',
+  ourSide = null,
+  paused = false,
   waitingLabel = null,
 }) => {
   const pal = getMiniPalette(boardTheme);
   const labelMap = useTraditionalChar ? PIECE_LABEL_TRAD : PIECE_LABEL_SIMP;
+  const arrowColor = arrowVariant === 'autoplay' ? '#e5a93c' : '#22c55e';
+  const arrowRingFill =
+    arrowVariant === 'autoplay' ? 'rgba(229, 169, 60, 0.16)' : 'rgba(34, 197, 94, 0.14)';
+  const markerId = arrowVariant === 'autoplay' ? 'xq-mini-arrow-head-auto' : 'xq-mini-arrow-head';
+  const ourSideAtBottom =
+    ourSide !== null ? (flipped ? ourSide === 'black' : ourSide === 'red') : null;
 
   const arrowCoords = (() => {
     if (!recommendedMove) return null;
@@ -222,14 +234,14 @@ export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = React.memo(({
             <stop offset="100%" stopColor={pal.surfaceEnd} />
           </linearGradient>
           <marker
-            id="xq-mini-arrow-head"
+            id={markerId}
             markerWidth="5.4"
             markerHeight="5.4"
             refX="4.3"
             refY="2.7"
             orient="auto"
           >
-            <polygon points="0 0.5, 5.1 2.7, 0 4.9" fill="#22c55e" />
+            <polygon points="0 0.5, 5.1 2.7, 0 4.9" fill={arrowColor} />
           </marker>
         </defs>
 
@@ -418,15 +430,15 @@ export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = React.memo(({
           );
         })}
 
-        {/* 推荐着法半透明绿色箭头（不遮挡路径中间棋子字迹） */}
+        {/* 推荐 / 预落子半透明箭头（观棋为绿色，自动走棋为金色） */}
         {arrowCoords && (
-          <g pointerEvents="none" opacity={0.78}>
+          <g pointerEvents="none" opacity={0.82}>
             <circle
               cx={arrowCoords.tx}
               cy={arrowCoords.ty}
               r={12.4}
-              fill="rgba(34, 197, 94, 0.14)"
-              stroke="#22c55e"
+              fill={arrowRingFill}
+              stroke={arrowColor}
               strokeWidth={1.2}
               strokeDasharray="3 2"
             />
@@ -444,14 +456,28 @@ export const MiniXiangqiBoard: React.FC<MiniXiangqiBoardProps> = React.memo(({
               y1={arrowCoords.y1}
               x2={arrowCoords.x2}
               y2={arrowCoords.y2}
-              stroke="#22c55e"
+              stroke={arrowColor}
               strokeWidth={2.6}
               strokeLinecap="round"
-              markerEnd="url(#xq-mini-arrow-head)"
+              markerEnd={`url(#${markerId})`}
             />
           </g>
         )}
       </svg>
+
+      {ourSide && ourSideAtBottom !== null && !waitingLabel && (
+        <span
+          className={`absolute right-2 ${ourSideAtBottom ? 'bottom-1.5' : 'top-1.5'} px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs border border-white/12 text-[0.62rem] font-medium text-white/90 pointer-events-none`}
+        >
+          我方 · {ourSide === 'red' ? '红' : '黑'}
+        </span>
+      )}
+
+      {paused && !waitingLabel && (
+        <span className="absolute left-2 top-1.5 px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs border border-[var(--xq-accent-amber)]/45 text-[0.62rem] font-medium text-[var(--xq-accent-amber)] pointer-events-none">
+          已暂停
+        </span>
+      )}
 
       {waitingLabel && (
         <div className="absolute inset-0 flex items-center justify-center bg-black/45 pointer-events-none">

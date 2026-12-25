@@ -12,6 +12,7 @@ use crate::engine_cmd::{resolve_primary_engine_config, EngineState};
 pub enum EngineWorkerMsg {
     Prewarm,
     ReleaseHost,
+    SetSharedWithStudy(bool),
     Search(SearchReq),
     Stop,
     Restart,
@@ -22,11 +23,12 @@ pub fn spawn_engine_worker(
     engine_state: Arc<EngineState>,
     input_tx: Sender<Input>,
     prewarm: bool,
+    shared_with_study: bool,
 ) -> Result<(Sender<EngineWorkerMsg>, JoinHandle<()>), String> {
     let (tx, rx) = crossbeam_channel::unbounded::<EngineWorkerMsg>();
     let handle = thread::Builder::new()
         .name("xq-link-engine".to_string())
-        .spawn(move || engine_loop(engine_state, rx, input_tx, prewarm))
+        .spawn(move || engine_loop(engine_state, rx, input_tx, prewarm, shared_with_study))
         .map_err(|e| format!("无法启动连线引擎线程：{e}"))?;
     Ok((tx, handle))
 }
@@ -36,25 +38,36 @@ fn engine_loop(
     rx: Receiver<EngineWorkerMsg>,
     input_tx: Sender<Input>,
     prewarm: bool,
+    mut shared_with_study: bool,
 ) {
     let mut host: Option<EngineHost> = None;
     let mut active_search: Option<(u64, Instant, bool)> = None;
     // Only pre-warm the dedicated link engine process when AutoPlay is active so
     // Observe mode does not hold a duplicate ~228 MB idle engine subprocess.
     if prewarm {
-        let _ = ensure_host(&engine_state, &mut host);
+        let _ = ensure_host(&engine_state, &mut host, shared_with_study);
     }
 
     loop {
         let timeout = if active_search.is_some() {
-            Duration::from_millis(6)
+            Duration::from_millis(2)
         } else {
             Duration::from_millis(150)
         };
 
         match rx.recv_timeout(timeout) {
             Ok(EngineWorkerMsg::Prewarm) => {
-                let _ = ensure_host(&engine_state, &mut host);
+                let _ = ensure_host(&engine_state, &mut host, shared_with_study);
+            }
+            Ok(EngineWorkerMsg::SetSharedWithStudy(shared)) => {
+                if shared_with_study != shared {
+                    shared_with_study = shared;
+                    if let Some(h) = host.as_mut() {
+                        if active_search.is_none() {
+                            apply_link_resource_options(&engine_state, h, shared_with_study);
+                        }
+                    }
+                }
             }
             Ok(EngineWorkerMsg::ReleaseHost) => {
                 if let Some(h) = host.as_mut() {
@@ -96,7 +109,7 @@ fn engine_loop(
                     }
                     active_search = None;
                 }
-                if let Err(err) = ensure_host(&engine_state, &mut host) {
+                if let Err(err) = ensure_host(&engine_state, &mut host, shared_with_study) {
                     let _ = input_tx.send(Input::Engine {
                         epoch: req.epoch,
                         ev: EngineEvent::Error { message: err },
@@ -222,7 +235,56 @@ fn engine_loop(
     }
 }
 
-fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Result<(), String> {
+fn compute_link_engine_resources(
+    available_cores: u32,
+    configured_threads: Option<u32>,
+    configured_hash_mb: Option<u32>,
+    shared_with_study: bool,
+) -> (u32, u32) {
+    // Reserve 1-2 cores for capture + vision so AutoPlay search never starves board tracking.
+    let vision_reserve = if available_cores >= 6 { 2 } else { 1 };
+    let max_exclusive_threads = available_cores.saturating_sub(vision_reserve).max(1);
+    let threads = if shared_with_study {
+        configured_threads
+            .map(|t| (t / 2).max(1))
+            .unwrap_or_else(|| (available_cores / 2).clamp(1, 4))
+    } else {
+        configured_threads
+            .map(|t| t.clamp(1, max_exclusive_threads))
+            .unwrap_or_else(|| max_exclusive_threads.clamp(1, 8))
+    };
+    let hash_mb = if shared_with_study {
+        configured_hash_mb.map(|h| (h / 2).max(32)).unwrap_or(128)
+    } else {
+        configured_hash_mb.map(|h| h.max(64)).unwrap_or(256)
+    };
+    (threads, hash_mb)
+}
+
+fn apply_link_resource_options(
+    engine_state: &EngineState,
+    started: &mut EngineHost,
+    shared_with_study: bool,
+) {
+    let budget = engine_state.budget.lock().ok().map(|b| b.clone());
+    let available_cores = std::thread::available_parallelism()
+        .map(|n| n.get() as u32)
+        .unwrap_or(4);
+    let (link_threads, link_hash) = compute_link_engine_resources(
+        available_cores,
+        budget.as_ref().and_then(|b| b.threads),
+        budget.as_ref().and_then(|b| b.hash_mb),
+        shared_with_study,
+    );
+    let _ = started.set_option("Threads", &link_threads.to_string());
+    let _ = started.set_option("Hash", &link_hash.to_string());
+}
+
+fn ensure_host(
+    engine_state: &EngineState,
+    host: &mut Option<EngineHost>,
+    shared_with_study: bool,
+) -> Result<(), String> {
     if let Some(h) = host.as_mut() {
         if h.is_running() {
             return Ok(());
@@ -236,7 +298,6 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
         .ok()
         .and_then(|g| g.clone())
         .filter(|s| !s.trim().is_empty());
-    let budget = engine_state.budget.lock().ok().map(|b| b.clone());
 
     let mut started = EngineHost::start(cfg).map_err(|e| format!("启动连线专用引擎失败：{e}"))?;
     if let Some(ef) = eval_file {
@@ -285,24 +346,30 @@ fn ensure_host(engine_state: &EngineState, host: &mut Option<EngineHost>) -> Res
             }
         }
     }
-    let default_threads = std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(4)
-        .saturating_div(2)
-        .clamp(1, 4);
-    let link_threads = budget
-        .as_ref()
-        .and_then(|b| b.threads)
-        .map(|t| (t / 2).max(1))
-        .unwrap_or(default_threads);
-    let link_hash = budget
-        .as_ref()
-        .and_then(|b| b.hash_mb)
-        .map(|h| (h / 2).max(32))
-        .unwrap_or(128);
-    let _ = started.set_option("Threads", &link_threads.to_string());
-    let _ = started.set_option("Hash", &link_hash.to_string());
+    apply_link_resource_options(engine_state, &mut started, shared_with_study);
     let _ = started.set_option("MultiPV", "1");
     *host = Some(started);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exclusive_autoplay_gets_full_hash_and_vision_headroom_threads() {
+        // 8-core machine with 6 configured threads & 256 MB hash, study analysis off (default):
+        let (t_excl, h_excl) = compute_link_engine_resources(8, Some(6), Some(256), false);
+        assert_eq!(t_excl, 6);
+        assert_eq!(h_excl, 256);
+
+        // Same machine when user explicitly enables concurrent study analysis:
+        let (t_shared, h_shared) = compute_link_engine_resources(8, Some(6), Some(256), true);
+        assert_eq!(t_shared, 3);
+        assert_eq!(h_shared, 128);
+
+        // Caps exclusive threads to leave 2 cores for vision on >=6-core hosts:
+        let (t_cap, _) = compute_link_engine_resources(8, Some(8), Some(256), false);
+        assert_eq!(t_cap, 6);
+    }
 }

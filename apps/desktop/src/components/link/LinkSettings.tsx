@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
+  Crosshair,
   Download,
   Eye,
   Lock,
@@ -14,6 +15,10 @@ import {
   modelInstall,
   modelSetActive,
 } from '../../linkBridge';
+import {
+  AUTO_MINI_USER_PREF_KEY,
+  resolveEffectiveAutoMiniOnAutoPlay,
+} from '../../hooks/useLinkController';
 import type { SyncStudyStrength } from '../../types/xiangqi';
 import type {
   BookSummaryDto,
@@ -232,7 +237,6 @@ export interface LinkQuickSettingsProps {
 }
 
 const QUICK_SETTINGS_OPEN_KEY = 'xq_link_quick_settings_open';
-const AUTO_MINI_USER_PREF_KEY = 'xq_link_auto_mini_user_pref';
 
 export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   config,
@@ -263,6 +267,9 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   const showAutoPlayStyle = !observeOnly;
   const effectiveStudyAnalysis =
     config.syncBoard && (config.syncStudyAnalysis ?? config.mode !== 'auto_play');
+  const effectiveAutoMiniOnAutoPlay = resolveEffectiveAutoMiniOnAutoPlay(
+    config.autoMiniOnAutoPlay,
+  );
 
   const patchConfig = (patch: Partial<LinkConfig>) => {
     void onChangeConfig({ ...config, ...patch }).catch((e) => {
@@ -298,7 +305,7 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   const collapsedSummary = [
     showAutoPlayStyle ? `走子${activeStyleLabel}` : null,
     config.syncBoard ? '同步主棋盘' : null,
-    config.autoMiniOnAutoPlay ? '自动迷你窗' : null,
+    showAutoPlayStyle && effectiveAutoMiniOnAutoPlay ? '自动走切迷你窗' : null,
   ]
     .filter(Boolean)
     .join(' · ');
@@ -410,24 +417,26 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
           </div>
         )}
 
-        <div className="flex items-center justify-between gap-2">
-          <span className="xq-text-primary inline-flex items-center gap-1">
-            <span>开始时自动切迷你浮窗</span>
-            <FieldHint text="开始连线后自动收起为置顶迷你浮窗，避免遮挡外部棋盘；断开或需要校准时自动展开。" />
-          </span>
-          <ToggleSwitch
-            checked={config.autoMiniOnAutoPlay}
-            ariaLabel="开始时自动切迷你浮窗"
-            onChange={(checked) => {
-              try {
-                localStorage.setItem(AUTO_MINI_USER_PREF_KEY, 'explicit');
-              } catch {
-                // ignore storage errors
-              }
-              patchConfig({ autoMiniOnAutoPlay: checked });
-            }}
-          />
-        </div>
+        {showAutoPlayStyle && (
+          <div className="flex items-center justify-between gap-2">
+            <span className="xq-text-primary inline-flex items-center gap-1">
+              <span>自动走棋时切迷你浮窗</span>
+              <FieldHint text="开启自动走棋后自动收起为置顶迷你控制条，不遮挡外部棋盘；观棋默认留在主窗，也可随时点顶栏「迷你窗」切小棋盘。" />
+            </span>
+            <ToggleSwitch
+              checked={effectiveAutoMiniOnAutoPlay}
+              ariaLabel="自动走棋时切迷你浮窗"
+              onChange={(checked) => {
+                try {
+                  localStorage.setItem(AUTO_MINI_USER_PREF_KEY, 'explicit');
+                } catch {
+                  // ignore storage errors
+                }
+                patchConfig({ autoMiniOnAutoPlay: checked });
+              }}
+            />
+          </div>
+        )}
 
         {showAutoPlayStyle && (
           <div className="flex items-center justify-between gap-2">
@@ -461,6 +470,7 @@ export interface LinkAdvancedSettingsProps {
   onRefreshModels: (remote: boolean) => Promise<void>;
   onRefreshBooks?: () => Promise<void>;
   onRefreshProfiles: () => Promise<void>;
+  onOpenCalibrate?: () => void;
   onStatus: (msg: string) => void;
 }
 
@@ -476,6 +486,7 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   onRefreshModels,
   onRefreshBooks: _onRefreshBooks,
   onRefreshProfiles: _onRefreshProfiles,
+  onOpenCalibrate,
   onStatus,
 }) => {
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -761,6 +772,29 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
           </div>
         </div>
       </section>
+
+      {/* 卡片 C：极端场景手动工具（仅老用户观赛 / 异形皮肤 / 实体摄像头使用） */}
+      {onOpenCalibrate && (
+        <section className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="space-y-0.5 min-w-0">
+            <div className="flex items-center gap-2">
+              <Crosshair className="w-4 h-4 xq-text-muted shrink-0" />
+              <h3 className="text-xs font-semibold xq-text-primary">极端场景手动校准</h3>
+            </div>
+            <p className="text-[0.68rem] xq-text-muted leading-snug">
+              日常对弈自动识别即可，无需手动调整；仅在观赛异形棋盘、特殊皮肤或俯拍实体棋盘时使用。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenCalibrate}
+            className="px-3 py-1.5 rounded-md xq-btn-secondary text-xs inline-flex items-center gap-1.5 cursor-pointer shrink-0"
+          >
+            <Crosshair className="w-3.5 h-3.5" />
+            <span>打开手动校准</span>
+          </button>
+        </section>
+      )}
     </div>
   );
 };

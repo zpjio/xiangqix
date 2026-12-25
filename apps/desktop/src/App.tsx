@@ -25,10 +25,15 @@ import { consumeLinkReopenModalFlag } from './linkBridge';
 import { useAppSideEffects } from './hooks/useAppSideEffects';
 import { useBoardGameplayController } from './hooks/useBoardGameplayController';
 import {
+  loadMiniShowBoardPref,
+  resolveEffectiveAutoMiniOnAutoPlay,
   resolveEffectiveStudyAnalysis,
+  saveMiniShowBoardPref,
   shouldReturnAfterAccountLogin,
   useLinkController,
 } from './hooks/useLinkController';
+import { parseUciMove } from './fenAdapter';
+import { formatChineseMoveNotation, getPieceAt } from './utils/xiangqiRules';
 import { useEngineController } from './hooks/useEngineController';
 import { useGameReviewController } from './hooks/useGameReviewController';
 import { useLibraryController } from './hooks/useLibraryController';
@@ -746,12 +751,13 @@ export default function App() {
   const linkMiniShowBoardRef = useRef(true);
   const [linkWindowPinned, setLinkWindowPinned] = useState(false);
   const linkWindowPinnedRef = useRef(false);
+  const [pendingLinkAutoPlayRiskConfirm, setPendingLinkAutoPlayRiskConfirm] = useState(false);
   const autoActivateTimerRef = useRef<number | null>(null);
 
   const handleSetLinkMiniMode = useCallback((enabled: boolean, showBoardOverride?: boolean) => {
     const nextShowBoard =
       showBoardOverride !== undefined ? showBoardOverride : linkMiniShowBoardRef.current;
-    if (enabled && showBoardOverride !== undefined) {
+    if (enabled) {
       linkMiniShowBoardRef.current = nextShowBoard;
       setLinkMiniShowBoard(nextShowBoard);
     }
@@ -770,8 +776,32 @@ export default function App() {
     const next = !linkMiniShowBoardRef.current;
     linkMiniShowBoardRef.current = next;
     setLinkMiniShowBoard(next);
+    saveMiniShowBoardPref(link.uiState.mode, next);
     void linkSetMiniWindowMode(true, next).catch(() => {});
-  }, []);
+  }, [link.uiState.mode]);
+
+  const handleSwitchLinkMode = useCallback(
+    async (mode: 'observe' | 'auto_play' | 'assist') => {
+      const normalized = mode === 'auto_play' ? 'auto_play' : 'observe';
+      if (normalized === 'observe') {
+        setPendingLinkAutoPlayRiskConfirm(false);
+      }
+      const res = await link.switchMode(normalized);
+      if (res === 'needs_risk_ack') {
+        setPendingLinkAutoPlayRiskConfirm(true);
+      } else {
+        setPendingLinkAutoPlayRiskConfirm(false);
+      }
+    },
+    [link],
+  );
+
+  const handleConfirmLinkAutoPlayRisk = useCallback(async () => {
+    const res = await link.switchMode('auto_play', { acceptRisk: true });
+    if (res === 'ok' || res === 'failed') {
+      setPendingLinkAutoPlayRiskConfirm(false);
+    }
+  }, [link]);
 
   const handleToggleLinkWindowPin = useCallback(() => {
     const next = !linkWindowPinnedRef.current;
@@ -791,6 +821,7 @@ export default function App() {
 
   useEffect(() => {
     if (!link.uiState.active) {
+      setPendingLinkAutoPlayRiskConfirm(false);
       if (autoActivateTimerRef.current !== null) {
         window.clearTimeout(autoActivateTimerRef.current);
         autoActivateTimerRef.current = null;
@@ -808,6 +839,12 @@ export default function App() {
     }
   }, [link.uiState.active, linkMiniMode, handleSetLinkMiniMode]);
 
+  useEffect(() => {
+    if (link.uiState.mode === 'auto_play') {
+      setPendingLinkAutoPlayRiskConfirm(false);
+    }
+  }, [link.uiState.mode]);
+
   const prevLinkActiveRef = useRef(false);
   const prevLinkModeRef = useRef(link.uiState.mode);
   useEffect(() => {
@@ -816,23 +853,50 @@ export default function App() {
     prevLinkActiveRef.current = link.uiState.active;
     prevLinkModeRef.current = link.uiState.mode;
     const justStarted = !wasActive && link.uiState.active;
+    const modeChangedWhileActive =
+      wasActive && link.uiState.active && prevMode !== link.uiState.mode;
     const justSwitchedToAutoPlay =
-      wasActive &&
-      link.uiState.active &&
-      prevMode !== 'auto_play' &&
-      link.uiState.mode === 'auto_play';
+      modeChangedWhileActive && link.uiState.mode === 'auto_play';
+
+    // When already inside Mini HUD and switching between Observe <-> AutoPlay,
+    // smoothly adapt mini-board visibility to the remembered preference for that mode.
+    if (modeChangedWhileActive && linkMiniMode) {
+      const targetShowBoard = loadMiniShowBoardPref(link.uiState.mode);
+      if (targetShowBoard !== linkMiniShowBoardRef.current) {
+        handleSetLinkMiniMode(true, targetShowBoard);
+      }
+      if (
+        justSwitchedToAutoPlay &&
+        link.uiState.sourceKind === 'window' &&
+        link.uiState.targetWindowId != null
+      ) {
+        if (autoActivateTimerRef.current !== null) {
+          window.clearTimeout(autoActivateTimerRef.current);
+        }
+        autoActivateTimerRef.current = window.setTimeout(() => {
+          autoActivateTimerRef.current = null;
+          void link.activateTargetWindow({ resumeAfter: false });
+        }, 120);
+      }
+      return;
+    }
+
+    // Auto-enter Mini floating HUD for AutoPlay by default (unless explicitly turned off).
+    // Observe remains in the full analysis window by default so users see full MultiPV & graph.
+    const shouldAutoMini =
+      link.uiState.mode === 'auto_play' &&
+      resolveEffectiveAutoMiniOnAutoPlay(link.config.autoMiniOnAutoPlay);
     if (
       (justStarted || justSwitchedToAutoPlay) &&
-      link.config.autoMiniOnAutoPlay &&
+      shouldAutoMini &&
       !link.uiState.resyncPrompt &&
       !linkMiniMode
     ) {
       if (activeModal === 'link') {
         setActiveModal(null);
       }
-      handleSetLinkMiniMode(true, link.uiState.mode !== 'auto_play');
+      handleSetLinkMiniMode(true, loadMiniShowBoardPref('auto_play'));
       if (
-        link.uiState.mode === 'auto_play' &&
         link.uiState.sourceKind === 'window' &&
         link.uiState.targetWindowId != null
       ) {
@@ -1426,6 +1490,10 @@ export default function App() {
       setSidebarCollapsed(false);
       setRightTab('coach');
     },
+    onEnterLinkMiniMode: () => {
+      setActiveModal(null);
+      handleSetLinkMiniMode(true, loadMiniShowBoardPref(link.uiState.mode));
+    },
   });
 
   const workspacePropsArg = {
@@ -1496,6 +1564,17 @@ export default function App() {
     handleAnalyzeThisGame,
     handleLoadSample,
   };
+  const plannedAutoMove = useMemo(() => {
+    if (link.uiState.mode !== 'auto_play' || !link.uiState.decisionUci) return null;
+    const parsed = parseUciMove(link.uiState.decisionUci);
+    if (!parsed) return null;
+    const moving = getPieceAt(sess.pieces, parsed.from.row, parsed.from.col);
+    const notation = moving
+      ? formatChineseMoveNotation(moving, parsed.from, parsed.to, sess.pieces)
+      : undefined;
+    return { from: parsed.from, to: parsed.to, notation };
+  }, [link.uiState.mode, link.uiState.decisionUci, sess.pieces]);
+
   if (linkMiniMode && link.uiState.active) {
     return (
       <LinkMiniHud
@@ -1515,6 +1594,7 @@ export default function App() {
             ? eng.multiPvData.lines[0].firstMove
             : null
         }
+        plannedAutoMove={plannedAutoMove}
         lastMoveNotation={lastMove?.notation ?? null}
         recommendedMoveNotation={
           eng.analysisFresh ? (eng.multiPvData.lines[0]?.firstMove?.notation ?? null) : null
@@ -1523,35 +1603,32 @@ export default function App() {
         engineDepth={eng.analysisFresh ? (eng.multiPvData.lines[0]?.depth ?? null) : null}
         canSwitchAutoPlay={cloudCanLinkAutoPlay && link.uiState.sourceKind === 'window'}
         modeSwitching={link.modeSwitching}
+        pendingAutoPlayRiskConfirm={pendingLinkAutoPlayRiskConfirm}
+        onConfirmAutoPlayRisk={() => {
+          void handleConfirmLinkAutoPlayRisk();
+        }}
+        onCancelAutoPlayRisk={() => setPendingLinkAutoPlayRiskConfirm(false)}
         onSwitchMode={(mode) => {
-          void link.switchMode(mode);
+          void handleSwitchLinkMode(mode);
+        }}
+        onToggleSideToMove={() => {
+          void link.toggleSideToMove();
+        }}
+        onToggleOurSide={() => {
+          void link.toggleOurSide();
         }}
         onExpand={() => handleSetLinkMiniMode(false)}
         onPause={() => {
           void link.pauseSession();
         }}
         onResume={() => {
-          void link.resumeSession().then((ok) => {
-            if (!ok) {
-              handleSetLinkMiniMode(false);
-              handleOpenModal('link', { linkTab: 'calibrate' });
-            }
-          });
+          void link.resumeSession();
         }}
         onActivateTargetWindow={() => {
           void link.activateTargetWindow({ resumeAfter: true });
         }}
         onQuickResync={() => {
-          void link.resyncSession().then((ok) => {
-            if (!ok) {
-              handleSetLinkMiniMode(false);
-              handleOpenModal('link', { linkTab: 'calibrate' });
-            }
-          });
-        }}
-        onOpenCalibrate={() => {
-          handleSetLinkMiniMode(false);
-          handleOpenModal('link', { linkTab: 'calibrate' });
+          void link.resyncSession();
         }}
         onDisconnect={() => {
           linkWindowPinnedRef.current = false;
@@ -1606,8 +1683,13 @@ export default function App() {
         linkModeSwitching={link.modeSwitching}
         canLinkAutoPlay={cloudCanLinkAutoPlay}
         linkDetachedFromLive={link.isDetachedFromLive}
+        pendingLinkAutoPlayRiskConfirm={pendingLinkAutoPlayRiskConfirm}
+        onConfirmLinkAutoPlayRisk={() => {
+          void handleConfirmLinkAutoPlayRisk();
+        }}
+        onCancelLinkAutoPlayRisk={() => setPendingLinkAutoPlayRiskConfirm(false)}
         onSwitchLinkMode={(mode) => {
-          void link.switchMode(mode);
+          void handleSwitchLinkMode(mode);
         }}
         onRequireAutoPlayAccount={() => {
           setStatusMessage(
@@ -1625,21 +1707,16 @@ export default function App() {
           void link.pauseSession();
         }}
         onResumeLink={() => {
-          void link.resumeSession().then((ok) => {
-            if (!ok) {
-              handleOpenModal('link', { linkTab: 'calibrate' });
-            }
-          });
+          void link.resumeSession();
         }}
         onResyncLink={() => {
-          void link.resyncSession().then((ok) => {
-            if (!ok) {
-              handleOpenModal('link', { linkTab: 'calibrate' });
-            }
-          });
+          void link.resyncSession();
         }}
         onToggleLinkSideToMove={() => {
           void link.toggleSideToMove();
+        }}
+        onToggleLinkOurSide={() => {
+          void link.toggleOurSide();
         }}
         onActivateLinkTargetWindow={() => {
           void link.activateTargetWindow({ resumeAfter: true });
@@ -1647,7 +1724,9 @@ export default function App() {
         onOpenLinkModal={(tab) => handleOpenModal('link', tab ? { linkTab: tab } : undefined)}
         linkWindowPinned={linkWindowPinned}
         onToggleLinkWindowPin={handleToggleLinkWindowPin}
-        onEnterLinkMiniMode={() => handleSetLinkMiniMode(true, link.uiState.mode !== 'auto_play')}
+        onEnterLinkMiniMode={() =>
+          handleSetLinkMiniMode(true, loadMiniShowBoardPref(link.uiState.mode))
+        }
         onDisconnectLink={() => {
           void link.stopSession();
         }}

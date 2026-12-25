@@ -105,16 +105,19 @@ export interface BuildModalHostArgs {
   onToggleLiveAnalysis: () => void;
   onAnalyzeThisGame: () => void;
   onOpenAiCoach?: () => void;
+  onEnterLinkMiniMode?: () => void;
 }
 
 export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
   const baseFen = startFenFromSession(a.activeMovesList, a.sessionStartPieces, a.sessionStartTurn);
   const currentFen = startFenFromSession([], a.pieces, a.workspace === 'setup' ? a.gameplay.setupTurn : a.turn);
   const currentPgn =
-    a.exportedPgn ||
-    (a.workspace === 'study'
-      ? formatMoveTreeToPgn(a.exportMetadata, a.studyMoveTree, baseFen, true, true)
-      : formatGameToPgn(a.exportMetadata, a.activeMovesList, baseFen, false));
+    a.activeModal !== 'fen-pgn'
+      ? ''
+      : a.exportedPgn ||
+        (a.workspace === 'study'
+          ? formatMoveTreeToPgn(a.exportMetadata, a.studyMoveTree, baseFen, true, true)
+          : formatGameToPgn(a.exportMetadata, a.activeMovesList, baseFen, false));
 
   return {
     activeModal: a.activeModal,
@@ -288,6 +291,8 @@ export function buildModalHostProps(a: BuildModalHostArgs): ModalHostProps {
     cloudStatus: a.cloud.status,
     onStartLink: a.link.startSession,
     onStopLink: a.link.stopSession,
+    onResumeLink: a.link.resumeSession,
+    onEnterMiniMode: a.onEnterLinkMiniMode,
     onChangeOrientationPref: a.link.setOrientationPref,
     onUpdateLinkConfig: a.link.updateConfig,
     onChangeLinkMode: a.link.changeMode,

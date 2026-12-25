@@ -29,15 +29,15 @@ pub fn adaptive_frame_rate(
         SessionState::Tracking => {
             if observe {
                 match phase {
-                    Some(TurnPhase::Verifying) => 15,
-                    Some(TurnPhase::OpponentTurn) => 12,
+                    Some(TurnPhase::Verifying) => 12,
+                    Some(TurnPhase::OpponentTurn) => 8,
                     Some(
                         TurnPhase::OurTurn
                         | TurnPhase::Deciding
                         | TurnPhase::Pacing
                         | TurnPhase::Acting,
-                    ) => 10,
-                    None => 10,
+                    ) => 7,
+                    None => 7,
                 }
             } else {
                 match phase {
@@ -149,7 +149,7 @@ mod tests {
                 LinkMode::Observe,
             )
             .fps,
-            12
+            8
         );
         assert_eq!(
             adaptive_frame_rate(
@@ -158,7 +158,7 @@ mod tests {
                 LinkMode::Observe,
             )
             .fps,
-            15
+            12
         );
         assert_eq!(
             adaptive_frame_rate(
@@ -167,7 +167,7 @@ mod tests {
                 LinkMode::Observe,
             )
             .fps,
-            10
+            7
         );
     }
 }
