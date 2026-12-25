@@ -57,6 +57,8 @@ export interface CoachLegalMoveTarget {
   from: Position;
   to: Position;
   notation: string;
+  kind: 'current' | 'alternative';
+  moveRecord?: MoveRecord;
 }
 
 export interface AiCoachPanelProps {
@@ -91,6 +93,7 @@ export interface AiCoachPanelProps {
   ) => void;
   legalMoveLookup?: Map<string, CoachLegalMoveTarget>;
   onHoverCoachMove?: (arrow: MultiPVArrow | null) => void;
+  onPlayCoachMove?: (target: CoachLegalMoveTarget) => void;
   pendingAction?: CoachPendingAction | null;
   onConsumePendingAction?: () => void;
   cloudSignedIn?: boolean;
@@ -167,9 +170,10 @@ interface InlineRenderOpts {
   moveLookup?: Map<string, CoachLegalMoveTarget>;
   moveNotations?: ReadonlySet<string>;
   onHoverMove?: (arrow: MultiPVArrow | null) => void;
+  onPlayMove?: (target: CoachLegalMoveTarget) => void;
 }
 
-/** Render inline tokens: **bold**, clickable `第 N 手` ply links, and hoverable legal moves. */
+/** Render inline tokens: **bold**, clickable `第 N 手` ply links, and clickable/hoverable legal moves. */
 function renderInteractiveSegment(
   text: string,
   opts: InlineRenderOpts,
@@ -195,28 +199,43 @@ function renderInteractiveSegment(
         </button>
       );
     }
-    if (tok.kind === 'move' && opts.moveLookup && opts.onHoverMove) {
+    if (tok.kind === 'move' && opts.moveLookup) {
       const target = opts.moveLookup.get(tok.notation);
       if (target) {
+        const isAlt = target.kind === 'alternative';
+        const scoreLabel = isAlt ? `正着 ${target.notation}` : `预览 ${target.notation}`;
+        const titleText = opts.onPlayMove
+          ? isAlt
+            ? `点击退回上一步并试走推荐正着「${target.notation}」（悬停预览）`
+            : `点击在主棋盘试走「${target.notation}」（悬停预览）`
+          : `悬停在棋盘预览「${target.notation}」`;
         return (
-          <span
+          <button
             key={key}
+            type="button"
             onMouseEnter={() =>
               opts.onHoverMove?.({
                 rank: 1,
                 from: target.from,
                 to: target.to,
-                scoreText: `预览 ${target.notation}`,
+                scoreText: scoreLabel,
                 notation: target.notation,
                 isGhostPreview: true,
               })
             }
             onMouseLeave={() => opts.onHoverMove?.(null)}
-            title={`悬停在棋盘预览「${target.notation}」`}
-            className="inline px-0.5 rounded bg-[var(--xq-accent-jade)]/10 text-[var(--xq-accent-jade)] hover:bg-[var(--xq-accent-jade)]/20 border-b border-dashed border-[var(--xq-accent-jade)]/50 cursor-default transition-colors"
+            onClick={() => opts.onPlayMove?.(target)}
+            title={titleText}
+            className={`inline px-1 mx-0.5 rounded border transition-colors ${
+              opts.onPlayMove ? 'cursor-pointer' : 'cursor-default'
+            } ${
+              isAlt
+                ? 'bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] border-[var(--xq-accent-gold)]/35 hover:bg-[var(--xq-accent-gold)]/22'
+                : 'bg-[var(--xq-accent-jade)]/12 text-[var(--xq-accent-jade)] border-[var(--xq-accent-jade)]/35 hover:bg-[var(--xq-accent-jade)]/22'
+            }`}
           >
             {tok.text}
-          </span>
+          </button>
         );
       }
     }
@@ -250,7 +269,8 @@ const FormattedCommentary: React.FC<{
   onJumpToPly?: (ply: number) => void;
   moveLookup?: Map<string, CoachLegalMoveTarget>;
   onHoverMove?: (arrow: MultiPVArrow | null) => void;
-}> = React.memo(({ text, streaming, maxPly, onJumpToPly, moveLookup, onHoverMove }) => {
+  onPlayMove?: (target: CoachLegalMoveTarget) => void;
+}> = React.memo(({ text, streaming, maxPly, onJumpToPly, moveLookup, onHoverMove, onPlayMove }) => {
   const moveNotations = useMemo(() => {
     if (!moveLookup || moveLookup.size === 0) return undefined;
     return new Set(moveLookup.keys());
@@ -263,8 +283,9 @@ const FormattedCommentary: React.FC<{
       moveLookup,
       moveNotations,
       onHoverMove,
+      onPlayMove,
     }),
-    [maxPly, onJumpToPly, moveLookup, moveNotations, onHoverMove],
+    [maxPly, onJumpToPly, moveLookup, moveNotations, onHoverMove, onPlayMove],
   );
 
   const lines = text.split('\n');
@@ -345,6 +366,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   onSaveCommentaryToNote,
   legalMoveLookup,
   onHoverCoachMove,
+  onPlayCoachMove,
   pendingAction,
   onConsumePendingAction,
   cloudSignedIn = false,
@@ -1143,6 +1165,11 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     errorMsg && (errorMsg.includes('API Key') || errorMsg.includes('配置') || errorMsg.includes('401')),
   );
 
+  const currentMoveNotations = useMemo(() => {
+    if (!legalMoveLookup || legalMoveLookup.size === 0) return undefined;
+    return new Set(legalMoveLookup.keys());
+  }, [legalMoveLookup]);
+
   const positionCardSubtitle = useMemo(() => {
     if (candidates.length > 0) {
       return `${candidates.length} 条引擎主变就绪${
@@ -1676,7 +1703,18 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                     <div className="px-3 py-1.5 border-b xq-border bg-[var(--xq-bg-surface)]/75 flex items-start gap-1.5 text-xs">
                       <span className="shrink-0 font-medium text-[var(--xq-accent-gold)]">问</span>
                       <span className="xq-text-primary break-words leading-relaxed">
-                        {item.question}
+                        {renderInteractiveSegment(
+                          item.question,
+                          {
+                            maxPly: effectiveTotalPlies,
+                            onJumpToPly,
+                            moveLookup: isCurrentFenItem ? legalMoveLookup : undefined,
+                            moveNotations: isCurrentFenItem ? currentMoveNotations : undefined,
+                            onHoverMove: isCurrentFenItem ? onHoverCoachMove : undefined,
+                            onPlayMove: isCurrentFenItem ? onPlayCoachMove : undefined,
+                          },
+                          `q-${item.id}`,
+                        )}
                       </span>
                     </div>
                   )}
@@ -1789,6 +1827,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                         onJumpToPly={onJumpToPly}
                         moveLookup={isCurrentFenItem ? legalMoveLookup : undefined}
                         onHoverMove={isCurrentFenItem ? onHoverCoachMove : undefined}
+                        onPlayMove={isCurrentFenItem ? onPlayCoachMove : undefined}
                       />
                     ) : isStreamingItem ? (
                       <div className="flex items-center gap-2 py-1.5 text-xs xq-text-muted">

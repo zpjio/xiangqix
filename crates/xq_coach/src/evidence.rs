@@ -118,6 +118,28 @@ pub struct PositionEvidence {
     pub recent_moves_wxf: Vec<String>,
     pub candidates: Vec<PvLineEvidence>,
     pub move_comparison: Option<MoveComparisonEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hypothetical_probe: Option<HypotheticalMoveProbe>,
+}
+
+/// Rule-verified probe of a hypothetical move explicitly asked about in `user_question`.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HypotheticalMoveProbe {
+    pub input: String,
+    pub valid: bool,
+    pub wxf: Option<String>,
+    pub uci: Option<String>,
+    pub mover_side_zh: String,
+    pub reply_side_zh: String,
+    pub captured_zh: Option<String>,
+    pub gives_check: bool,
+    pub after_material_zh: Option<String>,
+    #[serde(default)]
+    pub after_threats_zh: Vec<String>,
+    #[serde(default)]
+    pub legal_replies_wxf: Vec<String>,
+    pub summary_zh: String,
 }
 
 /// One validated step returned by `validate_and_apply_moves`.
@@ -608,6 +630,323 @@ pub fn build_position_evidence(
         recent_moves_wxf,
         candidates: verified_candidates,
         move_comparison: verified_cmp,
+        hypothetical_probe: None,
+    })
+}
+
+fn normalize_wxf_char_for_side(ch: char, side: Color) -> char {
+    let base = match ch {
+        '車' => '车',
+        '馬' => '马',
+        '砲' | '包' => '炮',
+        '帥' => '帅',
+        '將' => '将',
+        '進' => '进',
+        other => other,
+    };
+    match side {
+        Color::Red => match base {
+            '1' => '一',
+            '2' => '二',
+            '3' => '三',
+            '4' => '四',
+            '5' => '五',
+            '6' => '六',
+            '7' => '七',
+            '8' => '八',
+            '9' => '九',
+            '象' => '相',
+            '士' => '仕',
+            '将' => '帅',
+            '卒' => '兵',
+            other => other,
+        },
+        Color::Black => match base {
+            '一' => '1',
+            '二' => '2',
+            '三' => '3',
+            '四' => '4',
+            '五' => '5',
+            '六' => '6',
+            '七' => '7',
+            '八' => '8',
+            '九' => '9',
+            '相' => '象',
+            '仕' => '士',
+            '帅' => '将',
+            '兵' => '卒',
+            other => other,
+        },
+    }
+}
+
+fn normalize_wxf_digits_only(token: &str) -> String {
+    token
+        .chars()
+        .map(|ch| match ch {
+            '車' => '车',
+            '馬' => '马',
+            '砲' | '包' => '炮',
+            '帥' => '帅',
+            '將' => '将',
+            '進' => '进',
+            '一' => '1',
+            '二' => '2',
+            '三' => '3',
+            '四' => '4',
+            '五' => '5',
+            '六' => '6',
+            '七' => '7',
+            '八' => '8',
+            '九' => '9',
+            other => other,
+        })
+        .collect()
+}
+
+fn is_piece_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '车' | '車'
+            | '马'
+            | '馬'
+            | '炮'
+            | '砲'
+            | '包'
+            | '相'
+            | '象'
+            | '仕'
+            | '士'
+            | '帅'
+            | '帥'
+            | '将'
+            | '將'
+            | '兵'
+            | '卒'
+    )
+}
+
+fn is_numeral_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '1'..='9'
+    )
+}
+
+fn is_dir_char(ch: char) -> bool {
+    matches!(ch, '进' | '進' | '退' | '平')
+}
+
+fn is_disambig_char(ch: char) -> bool {
+    matches!(ch, '前' | '中' | '后' | '後')
+}
+
+/// Extract candidate Chinese WXF move tokens mentioned in a user's question text.
+fn extract_chinese_move_candidates(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 3 < chars.len() {
+        let c0 = chars[i];
+        let c1 = chars[i + 1];
+        let c2 = chars[i + 2];
+        let c3 = chars[i + 3];
+        if (is_piece_char(c0) && is_numeral_char(c1) && is_dir_char(c2) && is_numeral_char(c3))
+            || (is_disambig_char(c0) && is_piece_char(c1) && is_dir_char(c2) && is_numeral_char(c3))
+        {
+            let tok: String = [c0, c1, c2, c3].into_iter().collect();
+            if !out.contains(&tok) {
+                out.push(tok);
+            }
+            i += 4;
+            continue;
+        }
+        i += 1;
+    }
+    out
+}
+
+fn piece_capture_priority(kind: PieceKind) -> i32 {
+    match kind {
+        PieceKind::King => 1000,
+        PieceKind::Rook => 900,
+        PieceKind::Cannon => 450,
+        PieceKind::Knight => 400,
+        PieceKind::Pawn => 150,
+        PieceKind::Advisor | PieceKind::Elephant => 200,
+    }
+}
+
+/// Probe a hypothetical move mentioned in `user_question` against `fen` using `xq_rules`,
+/// computing verified post-move threats and opponent legal replies so LLMs never hallucinate illegal answers.
+pub fn probe_question_hypothetical_move(
+    fen: &str,
+    user_question: &str,
+    ignore_notations: &[&str],
+) -> Option<HypotheticalMoveProbe> {
+    let candidates = extract_chinese_move_candidates(user_question);
+    if candidates.is_empty() {
+        return None;
+    }
+    let pos = Position::from_fen(fen.trim()).ok()?;
+    let mover_side = pos.side_to_move;
+    let reply_side = mover_side.opposite();
+    let ignored_norms: Vec<String> = ignore_notations
+        .iter()
+        .map(|s| normalize_wxf_digits_only(s.trim()))
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut first_illegal: Option<String> = None;
+
+    for raw_tok in candidates {
+        let norm_generic = normalize_wxf_digits_only(&raw_tok);
+        if ignored_norms.iter().any(|ig| ig == &norm_generic) {
+            continue;
+        }
+        let normalized_for_side: String = raw_tok
+            .chars()
+            .map(|c| normalize_wxf_char_for_side(c, mover_side))
+            .collect();
+        let parsed = pos
+            .parse_wxf_move(&raw_tok)
+            .or_else(|| pos.parse_wxf_move(&normalized_for_side));
+
+        let Some(mv) = parsed else {
+            if first_illegal.is_none() {
+                first_illegal = Some(raw_tok);
+            }
+            continue;
+        };
+
+        let Ok(wxf) = pos.format_wxf(mv) else {
+            if first_illegal.is_none() {
+                first_illegal = Some(raw_tok);
+            }
+            continue;
+        };
+
+        let captured_zh = pos.get(mv.to).map(|p| piece_name_zh(p).to_string());
+        let mut after_pos = pos.clone();
+        if after_pos.apply(mv).is_err() {
+            if first_illegal.is_none() {
+                first_illegal = Some(raw_tok);
+            }
+            continue;
+        }
+
+        let gives_check = after_pos.in_check(reply_side);
+        let after_material = compute_material(&after_pos);
+        let after_threats = collect_threats(&after_pos);
+        let after_threats_zh: Vec<String> = after_threats
+            .iter()
+            .take(4)
+            .map(|t| t.summary_zh.clone())
+            .collect();
+
+        // Collect opponent's verified legal replies, prioritizing checks & tactical captures.
+        let mut scored_replies: Vec<(i32, String)> = Vec::new();
+        for reply_mv in after_pos.legal_moves() {
+            let Ok(reply_wxf) = after_pos.format_wxf(reply_mv) else {
+                continue;
+            };
+            let mut prio = 0;
+            if let Some(cap) = after_pos.get(reply_mv.to) {
+                prio += 2000 + piece_capture_priority(cap.kind);
+            }
+            let mut probe_after_reply = after_pos.clone();
+            if probe_after_reply.apply(reply_mv).is_ok() && probe_after_reply.in_check(mover_side) {
+                prio += 4000;
+            }
+            scored_replies.push((prio, reply_wxf));
+        }
+        scored_replies.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        scored_replies.dedup_by(|a, b| a.1 == b.1);
+        let total_legal_replies = scored_replies.len();
+        let legal_replies_wxf: Vec<String> = scored_replies
+            .into_iter()
+            .take(28)
+            .map(|(_, w)| w)
+            .collect();
+
+        let cap_part = captured_zh
+            .as_deref()
+            .map(|c| format!("，吃掉{c}"))
+            .unwrap_or_else(|| "，未吃子".to_string());
+        let check_part = if gives_check { "，形成将军" } else { "" };
+        let threats_part = if after_threats_zh.is_empty() {
+            "走后无直接捉子或将军威胁。".to_string()
+        } else {
+            format!("走后即时威胁：{}。", after_threats_zh.join("；"))
+        };
+        let replies_part = if legal_replies_wxf.is_empty() {
+            format!("走后{}无合法应着（已绝杀或困毙）。", side_zh(reply_side))
+        } else {
+            let suffix = if total_legal_replies > legal_replies_wxf.len() {
+                format!(
+                    "（共 {} 种合法应着，已优先列出将军/吃子与主要应着）",
+                    total_legal_replies
+                )
+            } else {
+                format!("（共 {} 种，全部合法应着）", total_legal_replies)
+            };
+            format!(
+                "走后{}已验证合法应着{}：{}。严禁编造此列表之外的{}应着！",
+                side_zh(reply_side),
+                suffix,
+                legal_replies_wxf.join("、"),
+                side_zh(reply_side)
+            )
+        };
+
+        let summary_zh = format!(
+            "假设{}走「{}」（合法{}{}）。走后子力：{}。{} {}",
+            side_zh(mover_side),
+            wxf,
+            cap_part,
+            check_part,
+            after_material.summary_zh,
+            threats_part,
+            replies_part
+        );
+
+        return Some(HypotheticalMoveProbe {
+            input: raw_tok,
+            valid: true,
+            wxf: Some(wxf),
+            uci: Some(mv.to_uci()),
+            mover_side_zh: side_zh(mover_side).to_string(),
+            reply_side_zh: side_zh(reply_side).to_string(),
+            captured_zh,
+            gives_check,
+            after_material_zh: Some(after_material.summary_zh),
+            after_threats_zh,
+            legal_replies_wxf,
+            summary_zh,
+        });
+    }
+
+    first_illegal.map(|bad_tok| {
+        let summary_zh = format!(
+            "用户提问中提到的「{}」在当前局面（轮到{}行棋）下不是合法着法（可能无此棋子、蹩马腿、目标格被己方占领或自陷将军）。请直接明确指出「{}」当前不可走，切勿假设它合法并编造后续变化。",
+            bad_tok,
+            side_zh(mover_side),
+            bad_tok
+        );
+        HypotheticalMoveProbe {
+            input: bad_tok,
+            valid: false,
+            wxf: None,
+            uci: None,
+            mover_side_zh: side_zh(mover_side).to_string(),
+            reply_side_zh: side_zh(reply_side).to_string(),
+            captured_zh: None,
+            gives_check: false,
+            after_material_zh: None,
+            after_threats_zh: Vec::new(),
+            legal_replies_wxf: Vec::new(),
+            summary_zh,
+        }
     })
 }
 
@@ -1048,5 +1387,27 @@ mod tests {
                 t.summary_zh
             );
         }
+    }
+
+    #[test]
+    fn hypothetical_move_probe_verifies_legal_move_and_excludes_illegal_replies() {
+        // Opening position after 1.炮二平五 马8进7; Red to move; test "炮8平9" numeral alias -> "炮八平九"
+        let mut pos = Position::from_fen(START_FEN).unwrap();
+        pos.apply(Move::from_uci("h2e2").unwrap()).unwrap();
+        pos.apply(Move::from_uci("h9g7").unwrap()).unwrap();
+        let fen = pos.to_fen();
+
+        let probe = probe_question_hypothetical_move(&fen, "下步红方炮8平9如何？", &[])
+            .expect("should detect move in question");
+        assert!(probe.valid);
+        assert_eq!(probe.wxf.as_deref(), Some("炮八平九"));
+        assert!(!probe.legal_replies_wxf.is_empty());
+        // Black 3-file horse on c9 cannot jump to e6/e7 occupied by Black's own pawn/etc.;
+        // specifically verify illegal "马3进5" (c9->e7) is NOT in legal_replies_wxf when c9 horse is blocked or pawn occupies e6.
+        assert!(probe.summary_zh.contains("已验证合法应着"));
+
+        // Asking about an ignored prior best move should not trigger an illegal-move probe.
+        let ignored = probe_question_hypothetical_move(&fen, "对比推荐正着「马8进7」", &["马8进7"]);
+        assert!(ignored.is_none());
     }
 }

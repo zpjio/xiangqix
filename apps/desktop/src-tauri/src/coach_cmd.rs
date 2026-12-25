@@ -19,10 +19,11 @@ use xq_coach::{
     build_game_review_coach_messages_with_history, build_game_review_evidence,
     build_live_broadcast_messages, build_position_coach_messages_with_history,
     build_position_evidence, handle_mcp_request, infer_broadcast_emotion,
-    is_valid_broadcast_segment, render_template_broadcast_narration, sanitize_for_speech,
-    BroadcastEmotion, BroadcastPayload, BroadcastSafetyMode, ChatMessage, CoachBackend, CoachStyle,
-    EngineCandidateInput, GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput,
-    PositionEvidence, SentenceChunker,
+    is_valid_broadcast_segment, probe_question_hypothetical_move,
+    render_template_broadcast_narration, sanitize_for_speech, BroadcastEmotion, BroadcastPayload,
+    BroadcastSafetyMode, ChatMessage, CoachBackend, CoachStyle, EngineCandidateInput,
+    GameReviewEvidence, LinkStatusView, LiveGameContext, MoveComparisonInput, PositionEvidence,
+    SentenceChunker,
 };
 use xq_storage::GamesListFilter;
 
@@ -1977,7 +1978,7 @@ pub async fn coach_explain_position(
 
     let result = tauri::async_runtime::spawn_blocking(move || {
         let t0 = Instant::now();
-        let evidence = build_position_evidence(
+        let mut evidence = build_position_evidence(
             &req.fen,
             req.start_fen.as_deref(),
             &req.moves_uci,
@@ -1985,6 +1986,19 @@ pub async fn coach_explain_position(
             &req.candidates,
             req.move_comparison.as_ref(),
         )?;
+        if let Some(q) = req.user_question.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let mut ignore_notations: Vec<&str> = Vec::new();
+            if let Some(ref cmp) = evidence.move_comparison {
+                if let Some(ref p) = cmp.played_wxf {
+                    ignore_notations.push(p.as_str());
+                }
+                if let Some(ref b) = cmp.best_wxf {
+                    ignore_notations.push(b.as_str());
+                }
+            }
+            evidence.hypothetical_probe =
+                probe_question_hypothetical_move(&evidence.fen, q, &ignore_notations);
+        }
         let style = req.style.unwrap_or(cfg.style);
         if should_use_cloud_coach(&cfg, api_key.as_deref()) {
             let mut best_lines: Vec<Value> = evidence
@@ -2037,15 +2051,25 @@ pub async fn coach_explain_position(
                 .and_then(|m| m.post_red_cp)
                 .or_else(|| req.candidates.first().and_then(|c| c.red_cp));
             let turn_number = Some(((req.moves_uci.len() / 2) + 1) as u32);
+            let played_side_zh = if evidence.side_to_move == "red" {
+                "黑方"
+            } else {
+                "红方"
+            };
             let move_comparison_json = evidence.move_comparison.as_ref().map(|cmp| {
                 json!({
                     "ply": cmp.ply,
+                    "playedSideZh": played_side_zh,
                     "played": cmp.played_wxf,
                     "best": cmp.best_wxf,
                     "quality": cmp.quality,
                     "lossCp": cmp.loss_cp,
                 })
             });
+            let hypothetical_probe_zh = evidence
+                .hypothetical_probe
+                .as_ref()
+                .map(|p| p.summary_zh.clone());
             let threats_zh: Vec<String> = evidence
                 .threats
                 .iter()
@@ -2078,6 +2102,7 @@ pub async fn coach_explain_position(
                 "recentMovesWxf": evidence.recent_moves_wxf,
                 "threatsZh": threats_zh,
                 "moveComparison": move_comparison_json,
+                "hypotheticalProbeZh": hypothetical_probe_zh,
                 "userQuestion": req.user_question.as_deref().map(str::trim).filter(|s| !s.is_empty()),
                 "history": history_json,
             });

@@ -7,10 +7,11 @@ pub mod mcp;
 pub mod prompt;
 
 pub use evidence::{
-    build_game_review_evidence, build_position_evidence, validate_and_apply_moves,
-    EngineCandidateInput, GameReviewEvidence, MaterialSide, MaterialSummary,
-    MoveComparisonEvidence, MoveComparisonInput, MoveValidationResult, MoveValidationStep,
-    PhaseReviewSummary, PositionEvidence, PvLineEvidence, ThreatEvidence, TurningPointEvidence,
+    build_game_review_evidence, build_position_evidence, probe_question_hypothetical_move,
+    validate_and_apply_moves, EngineCandidateInput, GameReviewEvidence, HypotheticalMoveProbe,
+    MaterialSide, MaterialSummary, MoveComparisonEvidence, MoveComparisonInput,
+    MoveValidationResult, MoveValidationStep, PhaseReviewSummary, PositionEvidence, PvLineEvidence,
+    ThreatEvidence, TurningPointEvidence,
 };
 pub use live_broadcast::{
     build_live_broadcast_messages, build_livetalking_body, infer_broadcast_emotion,

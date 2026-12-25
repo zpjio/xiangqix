@@ -207,19 +207,34 @@ pub fn build_position_coach_messages_with_history(
     if let Some(ref cmp) = evidence.move_comparison {
         let played = cmp.played_wxf.as_deref().unwrap_or("本手实战着法");
         let best = cmp.best_wxf.as_deref().unwrap_or("无");
+        let played_side = if evidence.side_to_move == "red" {
+            "黑方"
+        } else {
+            "红方"
+        };
         let loss_part = match cmp.loss_cp {
             Some(cp) => format!("，失分约 {cp} 分"),
             None => String::new(),
         };
         lines.push(format!(
-            "- 本步复盘对比：第 {} 手实战走「{}」（评级：{}{}），引擎推荐正着「{}」（走前：{} → 走后：{}）",
+            "- 上一手（第 {} 手，由{}所走）复盘对比：实战走「{}」（评级：{}{}），当时{}推荐正着为「{}」（走前：{} → 走后：{}）；注意当前已轮到{}行棋，切勿混淆上一手与当前轮走方。",
             cmp.ply,
+            played_side,
             played,
             cmp.quality.as_deref().unwrap_or("未评级"),
             loss_part,
+            played_side,
             best,
             cmp.pre_score_zh.as_deref().unwrap_or("未知"),
             cmp.post_score_zh.as_deref().unwrap_or("未知"),
+            evidence.side_to_move_zh,
+        ));
+    }
+
+    if let Some(ref probe) = evidence.hypothetical_probe {
+        lines.push(format!(
+            "- 【用户假设着法规则推演（已校验）】：{}",
+            probe.summary_zh
         ));
     }
 

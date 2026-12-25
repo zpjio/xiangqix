@@ -56,7 +56,7 @@ import { getActiveBranchTimeline } from '../utils/moveTree';
 import { EngineCompactStrip } from './EngineCompactStrip';
 import { EnginePanel } from './EnginePanel';
 import { MoveList } from './MoveList';
-import type { CoachPendingAction } from './AiCoachPanel';
+import type { CoachLegalMoveTarget, CoachPendingAction } from './AiCoachPanel';
 
 const GameReviewPanel = React.lazy(() =>
   import('./GameReviewPanel').then((m) => ({ default: m.GameReviewPanel })),
@@ -532,13 +532,33 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
 
   const coachLegalMoveLookup = React.useMemo(() => {
     if (!coachMounted || rightTab !== 'coach') return undefined;
-    const map = new Map<string, { from: Position; to: Position; notation: string }>();
+    const map = new Map<string, CoachLegalMoveTarget>();
+    const zhToDigit: Record<string, string> = {
+      一: '1', 二: '2', 三: '3', 四: '4', 五: '5', 六: '6', 七: '7', 八: '8', 九: '9',
+    };
+    const digitToZh: Record<string, string> = {
+      '1': '一', '2': '二', '3': '三', '4': '四', '5': '五', '6': '六', '7': '七', '8': '八', '9': '九',
+    };
+    const addWithAlias = (target: CoachLegalMoveTarget) => {
+      if (!target.notation) return;
+      if (!map.has(target.notation)) {
+        map.set(target.notation, target);
+      }
+      const alt = Array.from(target.notation)
+        .map((ch) => zhToDigit[ch] ?? digitToZh[ch] ?? ch)
+        .join('');
+      if (alt && alt !== target.notation && !map.has(alt)) {
+        map.set(alt, target);
+      }
+    };
+
     for (const line of props.multiPvLines) {
       if (line.firstMove?.notation) {
-        map.set(line.firstMove.notation, {
+        addWithAlias({
           from: line.firstMove.from,
           to: line.firstMove.to,
           notation: line.firstMove.notation,
+          kind: 'current',
         });
       }
     }
@@ -548,13 +568,47 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
       const from = { row: pc.row, col: pc.col };
       for (const to of targets) {
         const notation = formatChineseMoveNotation(pc, from, to, props.pieces);
-        if (notation && !map.has(notation)) {
-          map.set(notation, { from, to, notation });
+        if (notation) {
+          addWithAlias({ from, to, notation, kind: 'current' });
         }
       }
     }
+    if (
+      coachCurrentMoveRecord?.bestAlternative &&
+      coachCurrentMoveRecord.bestFrom &&
+      coachCurrentMoveRecord.bestTo &&
+      !coachIsVariation
+    ) {
+      addWithAlias({
+        from: coachCurrentMoveRecord.bestFrom,
+        to: coachCurrentMoveRecord.bestTo,
+        notation: coachCurrentMoveRecord.bestAlternative,
+        kind: 'alternative',
+        moveRecord: coachCurrentMoveRecord,
+      });
+    }
     return map;
-  }, [coachMounted, rightTab, props.pieces, props.turn, props.multiPvLines]);
+  }, [
+    coachMounted,
+    rightTab,
+    props.pieces,
+    props.turn,
+    props.multiPvLines,
+    coachCurrentMoveRecord,
+    coachIsVariation,
+  ]);
+
+  const handlePlayCoachMove = React.useCallback(
+    (target: CoachLegalMoveTarget) => {
+      props.onHoverArrow(null);
+      if (target.kind === 'alternative' && target.moveRecord) {
+        props.onDemoBestAlternative(target.moveRecord);
+        return;
+      }
+      props.onExecuteMoveOnBoard(target.from, target.to);
+    },
+    [props.onHoverArrow, props.onDemoBestAlternative, props.onExecuteMoveOnBoard],
+  );
 
   const handleSaveCoachCommentaryToNote = React.useCallback(
     (ply: number, rawCommentary: string, nodeId?: string, isVar?: boolean) => {
@@ -1145,6 +1199,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                   onSaveCommentaryToNote={handleSaveCoachCommentaryToNote}
                   legalMoveLookup={coachLegalMoveLookup}
                   onHoverCoachMove={props.onHoverArrow}
+                  onPlayCoachMove={handlePlayCoachMove}
                   pendingAction={pendingCoachAction}
                   onConsumePendingAction={() => setPendingCoachAction(null)}
                   cloudSignedIn={Boolean(props.cloudSignedIn)}
