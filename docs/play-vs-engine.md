@@ -30,7 +30,7 @@
 - 移动端与小程序对弈（独立仓库开发）、引擎联赛
 - 前端模拟选招（`playBotEngine`）：应手必须来自真实引擎（开局变化走引擎 `OwnBook`，不在前端抽签）
 
-对弈是顶栏三个工作空间之一，不是藏在菜单里的临时模式。侧栏难度文案为初级 / 中级 / 高级 / 大师，对应 `scholar` / `strategist` / `grandmaster` / `deity`。应手仍是 `engineBestMove`。
+对弈是顶栏三个工作空间之一，不是藏在菜单里的临时模式。侧栏难度文案为入门 / 新手 / 业余（默认）/ 进阶 / 大师 / 满力，对应 `scholar` / `novice` / `strategist` / `advanced` / `grandmaster` / `deity`。应手仍是 `engineBestMove`。
 
 ## 互斥
 
@@ -42,18 +42,20 @@
 
 ## 难度映射
 
-侧栏四档 → `PLAY_DIFFICULTIES`（`playVsEngine.ts`）→ `AnalyzeOpts`（movetime/depth + UCI `Skill Level`）：
+侧栏六档 → `PLAY_DIFFICULTIES`（`playVsEngine.ts`）→ `AnalyzeOpts`（时间预算 + `UCI_LimitStrength` / `UCI_Elo` / `Skill Level`）：
 
-| 侧栏档位 | `skillTier` | 预设 | Skill Level | OwnBook / Variety | thinktype | 参数 |
-|----------|-------------|------|-------------|-------------------|-----------|------|
-| 初级 | `scholar` | `beginner` | 2 | on / 80 | movetime | 0.4s |
-| 中级 | `strategist` | `amateur` | 9 | on / 60 | movetime | 0.9s |
-| 高级 | `grandmaster` | `expert` | 17 | on / 50 | movetime | 3.5s |
-| 大师 | `deity` | `master` | 20 | on / 35（可开关） | depth | 24 |
+| 侧栏档位 | `skillTier` | 预设 | 目标 Elo | Skill Level | OwnBook / Variety | 搜索模式与用时 |
+|----------|-------------|------|----------|-------------|-------------------|----------------|
+| 入门 | `scholar` | `beginner` | ~1000 | 2 | on / 80 | movetime 0.4s |
+| 新手 | `novice` | `novice` | ~1300 | 5 | on / 70 | movetime 0.6s |
+| 业余（默认） | `strategist` | `amateur` | ~1650 | 9 | on / 60 | movetime 1.0s |
+| 进阶 | `advanced` | `advanced` | ~2000 | 13 | on / 50 | movetime 1.8s |
+| 大师 | `grandmaster` | `expert` | ~2350 | 17 | on / 35 | movetime 3.5s |
+| 满力 | `deity` | `master` | 极限（不限力） | 20 | on / 0（仅最优主线，可开关） | movetime 5s 默认（不限时支持 3s/5s/10s/20s；开棋钟时按剩余时间+加秒动态分配） |
 
-初级到高级默认按对应 `Skill Level` / `UCI_Elo` 与 `bookVariety` 梯度走内置开局库；大师满棋力（Skill Level 20、`limitStrength=false`），默认启用 `xiangqix_book_v7.xqbook`（较低随机度 `bookVariety=35`），出库后以已加载的 `xiangqix_v7_0.xqnn` 做深度 24 搜索。实战面板支持随时开关「电脑使用开局库」（默认开，关闭后全程纯引擎搜索）。分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。宿主等待预算取 `thinktime_sec`（大师 90s）。预算用尽时宿主发送 `stop`，并落下已完成迭代的最佳着法，而不是把这步丢掉。
+入门至大师按每档约 300–350 Elo 均匀递进（`UCI_LimitStrength=true`）；满力（`deity` / `master`）关闭限力（`limitStrength=false`、`Skill Level=20`、`bookVariety=0`），以**时间预算**代替固定深度（`go depth` 容易在复杂中局超时卡顿、残局反而浅搜），配合「立即落子」可随时中断思考并直接落子。实战面板支持随时开关「电脑使用开局库」（默认开，关闭后全程纯引擎搜索）并在满力档透传当前线程数与 Hash 算力及「调整算力」快捷入口。分析流 / 复盘关闭 OwnBook 并复位 Skill Level=20。
 
-预设表里另有 `novice` / `advanced` 两档，当前侧栏不走；映射见 `utils/gameRecordMapper.ts` 的 `skillTierToPlayDifficulty`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
+映射见 `utils/gameRecordMapper.ts` 的 `skillTierToPlayDifficulty` 与 `skillTierLabel`。不迁入参考仓库的前端模拟选招（`playBotEngine.ts`），应手始终来自本机引擎。
 
 ## 对标（模式级）
 

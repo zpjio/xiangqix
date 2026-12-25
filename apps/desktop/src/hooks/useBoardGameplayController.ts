@@ -10,7 +10,13 @@ import { analyzeFen, engineNewGame } from '../engineBridge';
 import { boardFen, boardFenWithHistory, moveToUci, parseUciMove } from '../fenAdapter';
 import type { GameReviewRuntime } from '../gameReview';
 import { engineBestMove, isTauriRuntime, stopLiveAnalysis } from '../hostEngine';
-import { analyzeOptsForDifficulty, takebackPlyCount } from '../playVsEngine';
+import {
+  analyzeOptsForDifficulty,
+  computePlayMoveBudgetMs,
+  DEFAULT_FULL_STRENGTH_MOVETIME_MS,
+  takebackPlyCount,
+  type FullStrengthMoveTimeMs,
+} from '../playVsEngine';
 import {
   capturePlayWorkspaceSnapshot,
   captureSetupWorkspaceSnapshot,
@@ -42,7 +48,11 @@ import type {
   Position,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { detectTerminal, skillTierToPlayDifficulty } from '../utils/gameRecordMapper';
+import {
+  detectTerminal,
+  skillTierLabel,
+  skillTierToPlayDifficulty,
+} from '../utils/gameRecordMapper';
 import { PIECE_GLIDE_MS } from '../constants/xiangqiConstants';
 import { LIVE_QUALITY_MIN_BEFORE_DEPTH } from '../studyAnalysis';
 import {
@@ -195,6 +205,7 @@ export interface UseBoardGameplayParams {
   hasBoardAnnotations: boolean;
   setBoardAnnotations: React.Dispatch<React.SetStateAction<BoardAnnotationSnapshot>>;
   playUseOpeningBook?: boolean;
+  playFullStrengthMoveTimeMs?: FullStrengthMoveTimeMs;
 }
 
 export function useBoardGameplayController(p: UseBoardGameplayParams) {
@@ -290,17 +301,20 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     hasBoardAnnotations,
     setBoardAnnotations,
     playUseOpeningBook = true,
+    playFullStrengthMoveTimeMs = DEFAULT_FULL_STRENGTH_MOVETIME_MS,
   } = p;
 
   const playUseOpeningBookRef = useRef<boolean>(playUseOpeningBook);
   playUseOpeningBookRef.current = playUseOpeningBook;
+  const playFullStrengthMoveTimeMsRef = useRef<FullStrengthMoveTimeMs>(playFullStrengthMoveTimeMs);
+  playFullStrengthMoveTimeMsRef.current = playFullStrengthMoveTimeMs;
 
   const sessionsRef = useRef<WorkspaceSessionBag>({ play: null, setup: null });
 
   const [playOpponentMode, setPlayOpponentMode] = useState<PlayOpponentMode>('ai');
   const [playHumanCamp, setPlayHumanCamp] = useState<Camp>('red');
   const [handicap, setHandicap] = useState<HandicapType>('even');
-  const [skillTier, setSkillTier] = useState<EngineSkillTier>('grandmaster');
+  const [skillTier, setSkillTier] = useState<EngineSkillTier>('strategist');
   const [playCustomPosition, setPlayCustomPosition] = useState<{
     pieces: Piece[];
     turn: Camp;
@@ -821,8 +835,17 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       void (async () => {
         try {
           const diffId = skillTierToPlayDifficulty(skillTier);
+          const clockEnabled = clockPresetId !== 'none';
+          const movetimeOverrideMs = computePlayMoveBudgetMs({
+            difficultyId: diffId,
+            fullStrengthMoveTimeMs: playFullStrengthMoveTimeMsRef.current,
+            clockEnabled,
+            botRemainMs: clockEnabled ? clockStoreRef.current.getMs(botCamp) : null,
+            incrementMs: activeClockPreset.incrementMs,
+          });
           const diffOpts = analyzeOptsForDifficulty(diffId, {
             useOpeningBook: playUseOpeningBookRef.current,
+            movetimeOverrideMs,
           });
           const fen = boardFenWithHistory(
             boardPieces,
@@ -965,12 +988,16 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
             setStatusMessage(String(e).replace(/^Error:\s*/, '') || '引擎应手失败，已交还行棋权');
           }
         } finally {
-          if (gen === botSearchGenRef.current) setIsBotThinking(false);
+          if (gen === botSearchGenRef.current) {
+            setIsBotThinking(false);
+            setPlayActionNotice((prev) => (prev === '已请求电脑立即落子…' ? null : prev));
+          }
         }
       })();
     },
     [
       skillTier,
+      clockPresetId,
       soundEnabled,
       publishTone,
       botSearchGenRef,
@@ -1920,6 +1947,14 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     setDismissedDrawClaimKey(drawClaimPrompt.claimKey);
   }, [drawClaimPrompt]);
 
+  const handlePlayMoveNow = useCallback(() => {
+    if (workspace !== 'play' || !isBotThinking || effectiveTerminal) return;
+    // Do NOT bump botSearchGenRef: let the engine emit its best completed move
+    // so requestEngineReply applies it to the board immediately.
+    setPlayActionNotice('已请求电脑立即落子…');
+    void stopLiveAnalysis().catch(() => {});
+  }, [workspace, isBotThinking, effectiveTerminal]);
+
   const handlePlayResign = useCallback(() => {
     if (workspace !== 'play' || effectiveTerminal) return;
     cancelBotThinking();
@@ -2242,14 +2277,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
           : handicap === 'left-horse'
             ? '让左马'
             : '让双马';
-    const tierLabel =
-      skillTier === 'scholar'
-        ? '初级'
-        : skillTier === 'strategist'
-          ? '中级'
-          : skillTier === 'grandmaster'
-            ? '高级'
-            : '大师';
+    const tierLabel = skillTierLabel(skillTier);
     const isLocalPvp = playOpponentMode === 'local-pvp';
     const redPlayerName = isLocalPvp
       ? '红方棋手'
@@ -2705,6 +2733,7 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
     handleAcceptDrawClaim,
     handleStepBackFromViolation,
     handleDismissDrawClaim,
+    handlePlayMoveNow,
     handlePlayResign,
     handlePlayOfferDraw,
     handleChangeClockPreset: playClockArchive.handleChangeClockPreset,

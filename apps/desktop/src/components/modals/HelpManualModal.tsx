@@ -305,8 +305,8 @@ const SEARCH_ENTRIES: SearchEntry[] = [
     tabLabel: '棋谱与连线',
     title: '连线外部象棋软件（观棋 / 自动走棋 / 权限与校准）',
     summary:
-      '免费账号即可观棋并拆变着；年卡/终身版支持自动走棋（走子速度决定单步思考上限）。macOS/Windows 权限与提权均支持弹窗一键引导。',
-    keywords: '连线 观棋 自动走棋 走子速度 新局自动续走 权限 提权 管理员 校准 模型',
+      '免费账号即可观棋并拆变着；年卡/终身版支持自动走棋（思考节奏决定单步上限：快棋/均衡/全力）。macOS/Windows 权限与提权均支持弹窗一键引导。',
+    keywords: '连线 观棋 自动走棋 思考节奏 走子速度 全力 新局自动续走 权限 提权 管理员 校准 模型',
     actionType: 'link',
     actionLabel: '打开连线',
   },
@@ -1042,7 +1042,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">灵活练棋</strong>：人机（4 档棋力：初级/中级/高级/大师）或本地双人；支持分先 / 让先 / 让左马 / 让双马与加秒棋钟，终局一键转入复盘。
+                  <strong className="xq-text-primary font-medium">灵活练棋</strong>：人机（6 档棋力：入门/新手/业余/进阶/大师/满力，满力支持单步用时与「立即落子」）或本地双人；支持分先 / 让先 / 让左马 / 让双马与加秒棋钟，终局一键转入复盘。
                 </li>
                 <li>
                   <strong className="xq-text-primary font-medium">残局直接对攻</strong>：在「局面编辑」摆好局面或贴入 FEN 后，可一键带入实战或拆棋。
@@ -1157,7 +1157,7 @@ export const HelpManualModal: React.FC<HelpManualModalProps> = ({
               </div>
               <ul className="space-y-1 xq-text-secondary list-disc pl-4">
                 <li>
-                  <strong className="xq-text-primary font-medium">观棋与自动走棋</strong>：登录免费账号即可观棋分析双方着法（拆变着时主谱后台同步，点「回主谱」对齐）；年卡 / 终身版支持自动走棋（走子速度同时决定单步思考上限，支持新局自动续走）。
+                  <strong className="xq-text-primary font-medium">观棋与自动走棋</strong>：登录免费账号即可观棋分析双方着法（拆变着时主谱后台同步，点「回主谱」对齐）；年卡 / 终身版支持自动走棋（思考节奏「快棋 / 均衡 / 全力」同时决定单步思考上限，支持新局自动续走）。
                 </li>
                 <li>
                   <strong className="xq-text-primary font-medium">权限一键引导</strong>：macOS 开启屏幕录制后点弹窗内「已开启，立即重启」（辅助功能勾选即生效）；Windows 遇管理员窗口可点弹窗「以管理员身份重启」；深色皮肤可按需下载 AI 识别模型。

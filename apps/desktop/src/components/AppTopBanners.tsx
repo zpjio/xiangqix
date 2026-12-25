@@ -1,7 +1,7 @@
 import React from 'react';
 import { CheckCircle2, Download, Upload, X } from 'lucide-react';
 import type { UpdateDownloadProgress } from '../appBridge';
-import type { LinkMode, LinkUiState } from '../types/link';
+import type { LinkMode, LinkUiState, StylePreset } from '../types/link';
 import type {
   LibraryBackupImportStrategy,
   LibraryFolder,
@@ -14,6 +14,7 @@ import { LinkSessionBar } from './link/LinkPanel';
 export interface AppTopBannersProps {
   isRootFileDragging: boolean;
   linkUiState?: LinkUiState;
+  linkStylePreset?: StylePreset;
   emergencyHotkey?: string;
   workspace?: WorkspaceMode;
   linkResyncing?: boolean;
@@ -23,6 +24,8 @@ export interface AppTopBannersProps {
   pendingLinkAutoPlayRiskConfirm?: boolean;
   onConfirmLinkAutoPlayRisk?: () => void;
   onCancelLinkAutoPlayRisk?: () => void;
+  onUpgradeLinkToFullPower?: () => void;
+  onDismissLinkFullPowerSuggestion?: () => void;
   onSwitchLinkMode?: (mode: LinkMode) => void;
   onRequireAutoPlayAccount?: () => void;
   onSnapLinkToLive?: () => void;
@@ -93,6 +96,7 @@ function formatProgress(p?: UpdateDownloadProgress | null): string {
 export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   isRootFileDragging,
   linkUiState,
+  linkStylePreset,
   emergencyHotkey = 'CommandOrControl+Alt+P',
   workspace = 'study',
   linkResyncing = false,
@@ -102,6 +106,8 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
   pendingLinkAutoPlayRiskConfirm = false,
   onConfirmLinkAutoPlayRisk,
   onCancelLinkAutoPlayRisk,
+  onUpgradeLinkToFullPower,
+  onDismissLinkFullPowerSuggestion,
   onSwitchLinkMode,
   onRequireAutoPlayAccount,
   onSnapLinkToLive,
@@ -281,6 +287,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
     {linkUiState?.active && (
       <LinkSessionBar
         uiState={linkUiState}
+        stylePreset={linkStylePreset}
         emergencyHotkey={emergencyHotkey}
         workspace={workspace}
         resyncing={linkResyncing}
@@ -290,6 +297,8 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         pendingAutoPlayRiskConfirm={pendingLinkAutoPlayRiskConfirm}
         onConfirmAutoPlayRisk={onConfirmLinkAutoPlayRisk}
         onCancelAutoPlayRisk={onCancelLinkAutoPlayRisk}
+        onUpgradeToFullPower={onUpgradeLinkToFullPower}
+        onDismissFullPowerSuggestion={onDismissLinkFullPowerSuggestion}
         onSwitchMode={onSwitchLinkMode}
         onRequireAutoPlayAccount={onRequireAutoPlayAccount}
         onSnapToLive={onSnapLinkToLive}

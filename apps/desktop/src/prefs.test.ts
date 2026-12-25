@@ -1,6 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUILTIN_ENGINE_PATH, DEFAULT_PREFS, loadPrefs, savePrefs, shouldAutoStartAnalysis } from './prefs';
-import { analyzeOptsForDifficulty, validatePlayDifficultyTable } from './playVsEngine';
+import {
+  analyzeOptsForDifficulty,
+  computePlayMoveBudgetMs,
+  PLAY_DIFFICULTIES,
+  validatePlayDifficultyTable,
+} from './playVsEngine';
 
 const KEY = 'xiangqix.desktop.prefs.v1';
 
@@ -66,11 +71,26 @@ describe('loadPrefs legacy engine migration', () => {
     expect(prefs.evalFile).toBe('/opt/engines/engine.nnue');
   });
 
-  it('always enables playUseOpeningBook even if legacy prefs stored false', () => {
+  it('defaults playUseOpeningBook to true and persists explicit false', () => {
     expect(loadPrefs().playUseOpeningBook).toBe(true);
 
     localStorage.setItem(KEY, JSON.stringify({ playUseOpeningBook: false }));
+    expect(loadPrefs().playUseOpeningBook).toBe(false);
+
+    localStorage.setItem(KEY, JSON.stringify({ playUseOpeningBook: true }));
     expect(loadPrefs().playUseOpeningBook).toBe(true);
+  });
+
+  it('defaults playFullStrengthMoveTimeMs to 5000 and validates persisted values', () => {
+    expect(loadPrefs().playFullStrengthMoveTimeMs).toBe(5000);
+
+    for (const ms of [3000, 5000, 10000, 20000]) {
+      localStorage.setItem(KEY, JSON.stringify({ playFullStrengthMoveTimeMs: ms }));
+      expect(loadPrefs().playFullStrengthMoveTimeMs).toBe(ms);
+    }
+
+    localStorage.setItem(KEY, JSON.stringify({ playFullStrengthMoveTimeMs: 99999 }));
+    expect(loadPrefs().playFullStrengthMoveTimeMs).toBe(5000);
   });
 
   it('defaults syncStudyStrength to standard and validates persisted values', () => {
@@ -97,25 +117,98 @@ describe('loadPrefs legacy engine migration', () => {
   });
 });
 
-describe('playVsEngine opening book contract', () => {
-  it('enables opening book by default on master tier and allows disabling cleanly', () => {
+describe('playVsEngine 6-tier strength & opening book contract', () => {
+  it('validates the 6-tier ladder and enforces pure mainline book on full-strength master tier', () => {
     expect(validatePlayDifficultyTable()).toEqual([]);
+    expect(PLAY_DIFFICULTIES.map((d) => d.id)).toEqual([
+      'beginner',
+      'novice',
+      'amateur',
+      'advanced',
+      'expert',
+      'master',
+    ]);
 
     const defaultMaster = analyzeOptsForDifficulty('master');
     expect(defaultMaster.ownBook).toBe(true);
-    expect(defaultMaster.bookVariety).toBe(35);
+    expect(defaultMaster.bookVariety).toBe(0);
+    expect(defaultMaster.limitStrength).toBe(false);
+    expect(defaultMaster.skillLevel).toBe(20);
+    expect(defaultMaster.thinktype).toBe(0);
+    expect(defaultMaster.movetimeMs).toBe(5000);
 
-    const noBookMaster = analyzeOptsForDifficulty('master', { useOpeningBook: false });
-    expect(noBookMaster.ownBook).toBe(false);
-    expect(noBookMaster.bookVariety).toBe(0);
+    const customTimeMaster = analyzeOptsForDifficulty('master', {
+      useOpeningBook: false,
+      movetimeOverrideMs: 10_000,
+    });
+    expect(customTimeMaster.ownBook).toBe(false);
+    expect(customTimeMaster.bookVariety).toBe(0);
+    expect(customTimeMaster.movetimeMs).toBe(10_000);
 
     const defaultBeginner = analyzeOptsForDifficulty('beginner');
     expect(defaultBeginner.ownBook).toBe(true);
     expect(defaultBeginner.bookVariety).toBe(80);
+    expect(defaultBeginner.uciElo).toBe(1000);
 
     const noBookAmateur = analyzeOptsForDifficulty('amateur', { useOpeningBook: false });
     expect(noBookAmateur.ownBook).toBe(false);
     expect(noBookAmateur.bookVariety).toBe(0);
+    expect(noBookAmateur.uciElo).toBe(1650);
+  });
+
+  it('computes move time budgets dynamically for full strength and caps weaker tiers on low clock', () => {
+    // Untimed full-strength follows user-selected movetime directly
+    expect(
+      computePlayMoveBudgetMs({
+        difficultyId: 'master',
+        fullStrengthMoveTimeMs: 10_000,
+        clockEnabled: false,
+        botRemainMs: null,
+        incrementMs: 0,
+      }),
+    ).toBe(10_000);
+
+    // Timed 10+5 full-strength allocates healthy dynamic think time (~23-25s)
+    const timedFull = computePlayMoveBudgetMs({
+      difficultyId: 'master',
+      fullStrengthMoveTimeMs: 5000,
+      clockEnabled: true,
+      botRemainMs: 600_000,
+      incrementMs: 5_000,
+    });
+    expect(timedFull).toBeGreaterThanOrEqual(15_000);
+    expect(timedFull).toBeLessThanOrEqual(30_000);
+
+    // Low-clock scramble never risks flagging (< 30% of remaining time)
+    const lowClockFull = computePlayMoveBudgetMs({
+      difficultyId: 'master',
+      fullStrengthMoveTimeMs: 20_000,
+      clockEnabled: true,
+      botRemainMs: 4_000,
+      incrementMs: 0,
+    });
+    expect(lowClockFull).toBeLessThanOrEqual(1_200);
+    expect(lowClockFull).toBeGreaterThanOrEqual(200);
+
+    // Weaker tiers stay near default movetime when clock is abundant, and shrink when low
+    expect(
+      computePlayMoveBudgetMs({
+        difficultyId: 'amateur',
+        fullStrengthMoveTimeMs: 20_000,
+        clockEnabled: false,
+        botRemainMs: null,
+        incrementMs: 0,
+      }),
+    ).toBe(1_000);
+
+    const lowClockAmateur = computePlayMoveBudgetMs({
+      difficultyId: 'amateur',
+      fullStrengthMoveTimeMs: 5000,
+      clockEnabled: true,
+      botRemainMs: 2_000,
+      incrementMs: 0,
+    });
+    expect(lowClockAmateur).toBeLessThanOrEqual(600);
   });
 
   it("persists and clamps sidebarWidth (340-640) and wideThreeCol", () => {

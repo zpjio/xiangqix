@@ -10,12 +10,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const PLAY_DIFFICULTIES = [
-  { id: "beginner", label: "入门", thinktype: 0, thinkdepth: 3, movetimeMs: 400, skillLevel: 2, ownBook: true, bookVariety: 80 },
-  { id: "novice", label: "新手", thinktype: 0, thinkdepth: 4, movetimeMs: 600, skillLevel: 5, ownBook: true, bookVariety: 70 },
-  { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 6, movetimeMs: 900, skillLevel: 9, ownBook: true, bookVariety: 60 },
-  { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 9, movetimeMs: 1800, skillLevel: 13, ownBook: true, bookVariety: 55 },
-  { id: "expert", label: "专业", thinktype: 0, thinkdepth: 13, movetimeMs: 3500, skillLevel: 17, ownBook: true, bookVariety: 50 },
-  { id: "master", label: "大师", thinktype: 1, thinkdepth: 24, movetimeMs: 8000, skillLevel: 20, ownBook: true, bookVariety: 35 },
+  { id: "beginner", label: "入门", thinktype: 0, thinkdepth: 4, movetimeMs: 400, skillLevel: 2, limitStrength: true, uciElo: 1000, ownBook: true, bookVariety: 80 },
+  { id: "novice", label: "新手", thinktype: 0, thinkdepth: 5, movetimeMs: 600, skillLevel: 5, limitStrength: true, uciElo: 1300, ownBook: true, bookVariety: 70 },
+  { id: "amateur", label: "业余", thinktype: 0, thinkdepth: 7, movetimeMs: 1000, skillLevel: 9, limitStrength: true, uciElo: 1650, ownBook: true, bookVariety: 60 },
+  { id: "advanced", label: "进阶", thinktype: 0, thinkdepth: 10, movetimeMs: 1800, skillLevel: 13, limitStrength: true, uciElo: 2000, ownBook: true, bookVariety: 50 },
+  { id: "expert", label: "大师", thinktype: 0, thinkdepth: 14, movetimeMs: 3500, skillLevel: 17, limitStrength: true, uciElo: 2350, ownBook: true, bookVariety: 35 },
+  { id: "master", label: "满力", thinktype: 0, thinkdepth: 30, movetimeMs: 5000, skillLevel: 20, limitStrength: false, uciElo: 2800, ownBook: true, bookVariety: 0 },
 ];
 
 function takebackPlyCount({ moveCount, sideToMove, humanSide }) {
@@ -55,8 +55,18 @@ for (const d of PLAY_DIFFICULTIES) {
   prevSkill = d.skillLevel;
 }
 const master = PLAY_DIFFICULTIES.find((d) => d.id === "master");
-if (!master || master.skillLevel !== 20 || master.thinktype !== 1 || master.thinkdepth < 22 || !master.ownBook || master.bookVariety > 40) {
-  errors.push("master must be Skill Level 20, depth >= 22, and OwnBook on with tight variety (<= 40)");
+if (
+  !master ||
+  master.skillLevel !== 20 ||
+  master.limitStrength !== false ||
+  master.thinktype !== 0 ||
+  master.movetimeMs < 3000 ||
+  !master.ownBook ||
+  master.bookVariety !== 0
+) {
+  errors.push(
+    "master must be full-strength time-budgeted (Skill Level 20, limitStrength=false, movetimeMs >= 3000, OwnBook on with pure mainline bookVariety=0)",
+  );
 }
 
 function parseSourceDifficulties(text) {
@@ -81,6 +91,8 @@ function parseSourceDifficulties(text) {
       thinktimeSec: grab("thinktimeSec"),
       movetimeMs: grab("movetimeMs"),
       skillLevel: grab("skillLevel"),
+      limitStrength: grab("limitStrength"),
+      uciElo: grab("uciElo"),
       ownBook: grab("ownBook"),
       bookVariety: grab("bookVariety"),
     };
@@ -98,15 +110,15 @@ for (const expected of PLAY_DIFFICULTIES) {
     errors.push(`playVsEngine.ts missing ${expected.id}`);
     continue;
   }
-  for (const key of ["thinktype", "thinkdepth", "movetimeMs", "skillLevel", "ownBook", "bookVariety"]) {
+  for (const key of ["thinktype", "thinkdepth", "movetimeMs", "skillLevel", "limitStrength", "uciElo", "ownBook", "bookVariety"]) {
     if (actual[key] !== expected[key]) {
       errors.push(`playVsEngine.ts ${expected.id}.${key}=${actual[key]} expected ${expected[key]}`);
     }
   }
 }
 const sourceMaster = fromSource.find((d) => d.id === "master");
-if (!sourceMaster || sourceMaster.thinktimeSec < 90) {
-  errors.push(`master thinktimeSec must be >= 90 (host wait for depth 24), got ${sourceMaster && sourceMaster.thinktimeSec}`);
+if (!sourceMaster || sourceMaster.thinktimeSec < 10) {
+  errors.push(`master thinktimeSec must be >= 10 (host wait safety cap), got ${sourceMaster && sourceMaster.thinktimeSec}`);
 }
 
 const tb = [

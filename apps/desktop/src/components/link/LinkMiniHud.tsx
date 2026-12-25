@@ -11,19 +11,22 @@ import {
   ShieldAlert,
   Sparkles,
   Unplug,
+  X,
   Zap,
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
-import type { LinkMode, LinkUiState } from '../../types/link';
+import type { LinkMode, LinkUiState, StylePreset } from '../../types/link';
 import type { BoardTheme, Piece, Position } from '../../types/xiangqi';
 import { MiniXiangqiBoard } from './MiniXiangqiBoard';
 import {
+  deriveFullPowerUpgradeSuggestion,
   deriveLinkBannerPresentation,
   derivePauseGuidance,
 } from './LinkPanel';
 
 export interface LinkMiniHudProps {
   uiState: LinkUiState;
+  stylePreset?: StylePreset;
   emergencyHotkey: string;
   resyncing?: boolean;
   studyAnalysisEnabled?: boolean;
@@ -49,6 +52,8 @@ export interface LinkMiniHudProps {
   pendingAutoPlayRiskConfirm?: boolean;
   onConfirmAutoPlayRisk?: () => void;
   onCancelAutoPlayRisk?: () => void;
+  onUpgradeToFullPower?: () => void;
+  onDismissFullPowerSuggestion?: () => void;
   onSwitchMode?: (mode: LinkMode) => void;
   onToggleSideToMove?: () => void;
   onToggleOurSide?: () => void;
@@ -97,6 +102,7 @@ function formatEvalText(
 
 export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   uiState,
+  stylePreset,
   emergencyHotkey,
   resyncing = false,
   studyAnalysisEnabled = false,
@@ -118,6 +124,8 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
   pendingAutoPlayRiskConfirm = false,
   onConfirmAutoPlayRisk,
   onCancelAutoPlayRisk,
+  onUpgradeToFullPower,
+  onDismissFullPowerSuggestion,
   onSwitchMode,
   onToggleSideToMove,
   onToggleOurSide,
@@ -131,6 +139,9 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
 }) => {
   const p = deriveLinkBannerPresentation(uiState);
   const pauseGuidance = derivePauseGuidance(p.isPaused, uiState.lastWarning);
+  const fullPowerSuggestion = onUpgradeToFullPower
+    ? deriveFullPowerUpgradeSuggestion(uiState, stylePreset)
+    : null;
   const hotkeyLabel = formatHotkeyLabel(uiState.registeredHotkey || emergencyHotkey);
   const canActivateWindow =
     uiState.sourceKind === 'window' && uiState.targetWindowId != null;
@@ -307,6 +318,35 @@ export const LinkMiniHud: React.FC<LinkMiniHudProps> = ({
               <span>{resyncing ? '重试中…' : '重试'}</span>
             </button>
           ) : null}
+        </div>
+      ) : fullPowerSuggestion && onUpgradeToFullPower ? (
+        <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/45 bg-[var(--xq-accent-gold)]/12 text-[0.72rem] min-w-0">
+          <span
+            className="flex items-center gap-1.5 min-w-0 text-[var(--xq-accent-gold)]"
+            title={fullPowerSuggestion.text}
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate font-medium">{fullPowerSuggestion.miniText}</span>
+          </span>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={onUpgradeToFullPower}
+              className="h-5 px-2 rounded xq-btn-option-active text-[0.68rem] font-medium cursor-pointer shrink-0"
+            >
+              切全力
+            </button>
+            {onDismissFullPowerSuggestion && (
+              <button
+                type="button"
+                onClick={onDismissFullPowerSuggestion}
+                aria-label="关闭全力模式建议"
+                className="p-0.5 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-1.5 px-2 py-1.5 rounded-lg border xq-border bg-[var(--xq-bg-surface)]/75 text-xs min-w-0">

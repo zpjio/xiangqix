@@ -284,6 +284,8 @@ export const initialLinkUiState: LinkUiState = {
   targetWindowId: null,
   epoch: 0,
   ply: 0,
+  autoPlayMovesThisGame: 0,
+  lastGameOver: null,
   lastFen: null,
   lastOrientation: null,
   orientationMode: 'auto',
@@ -318,7 +320,8 @@ export type LinkUiAction =
   | { type: 'set_autoplay_confirmed'; confirmed: boolean }
   | { type: 'set_registered_hotkey'; hotkey: string | null }
   | { type: 'set_orientation_pref'; orientationMode?: OrientationMode; ourSideChoice?: OurSideChoice }
-  | { type: 'clear_resync_prompt' };
+  | { type: 'clear_resync_prompt' }
+  | { type: 'dismiss_game_over_suggestion' };
 
 function sameRecognitionDiagnosis(
   a: NonNullable<LinkUiState['diagnostics']>['diagnosis'],
@@ -384,10 +387,18 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
       };
     case 'clear_resync_prompt':
       return { ...state, resyncPrompt: null };
+    case 'dismiss_game_over_suggestion':
+      return state.lastGameOver ? { ...state, lastGameOver: null } : state;
     case 'event': {
       const ev = action.event;
       switch (ev.type) {
-        case 'state_changed':
+        case 'state_changed': {
+          const leftGameOver =
+            ev.state === 'tracking' ||
+            ev.state === 'syncing' ||
+            ev.state === 'acquiring' ||
+            ev.state === 'calibrating' ||
+            ev.state === 'idle';
           return {
             ...state,
             active: ev.state !== 'idle',
@@ -403,12 +414,19 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
               : ev.mode !== 'auto_play'
                 ? false
                 : state.autoplaySessionConfirmed,
+            lastGameOver: leftGameOver ? null : state.lastGameOver,
             lastWarning: ev.reason ?? (ev.state === 'tracking' ? null : state.lastWarning),
           };
-        case 'position_confirmed':
+        }
+        case 'position_confirmed': {
+          const prevOurMoves = ev.is_new_game ? 0 : (state.autoPlayMovesThisGame ?? 0);
+          const nextOurMoves =
+            ev.by_us && state.mode === 'auto_play' ? prevOurMoves + 1 : prevOurMoves;
           return {
             ...state,
             ply: ev.ply,
+            autoPlayMovesThisGame: nextOurMoves,
+            lastGameOver: ev.is_new_game ? null : state.lastGameOver,
             lastFen: ev.fen,
             lastOrientation: ev.orientation,
             confidencePct: ev.confidence_pct ?? state.confidencePct,
@@ -418,6 +436,7 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
             budgetMs: null,
             resyncPrompt: null,
           };
+        }
         case 'decision':
           return {
             ...state,
@@ -530,13 +549,29 @@ export function linkReducer(state: LinkUiState, action: LinkUiAction): LinkUiSta
               geometry: ev.geometry,
             },
           };
-        case 'game_over':
+        case 'game_over': {
+          const effectiveOurSide: 'red' | 'black' | null =
+            state.ourSide ??
+            (state.lastOrientation === 'black_bottom'
+              ? 'black'
+              : state.lastOrientation === 'red_bottom'
+                ? 'red'
+                : null);
           return {
             ...state,
             sessionState: 'game_over',
             autoplayActive: false,
+            lastGameOver: {
+              result: ev.result,
+              reason: ev.reason,
+              ply: state.ply,
+              ourMoves: state.autoPlayMovesThisGame ?? 0,
+              mode: state.mode,
+              ourSide: effectiveOurSide,
+            },
             lastWarning: `对局结束（${ev.result}）：已入最近对局，也可保存当前棋谱`,
           };
+        }
         default:
           return state;
       }
@@ -1623,6 +1658,10 @@ export function useLinkController({
     [uiState.active, uiState.targetWindowId, resumeSession, setStatusMessage],
   );
 
+  const dismissGameOverSuggestion = useCallback(() => {
+    dispatch({ type: 'dismiss_game_over_suggestion' });
+  }, []);
+
   const isDetachedFromLive =
     uiState.active &&
     liveTipNodeId !== MOVE_TREE_ROOT_ID &&
@@ -1654,6 +1693,7 @@ export function useLinkController({
       switchMode,
       acceptAutoplayRisk,
       confirmAutoplaySession,
+      dismissGameOverSuggestion,
     }),
     [
       uiState,
@@ -1680,6 +1720,7 @@ export function useLinkController({
       switchMode,
       acceptAutoplayRisk,
       confirmAutoplaySession,
+      dismissGameOverSuggestion,
     ],
   );
 }

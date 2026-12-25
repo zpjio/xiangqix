@@ -33,15 +33,46 @@ import {
 export function skillTierToPlayDifficulty(tier: string): PlayDifficultyId {
   switch (tier) {
     case 'scholar':
+    case 'beginner':
       return 'beginner';
+    case 'novice':
+      return 'novice';
     case 'strategist':
+    case 'amateur':
       return 'amateur';
+    case 'advanced':
+      return 'advanced';
     case 'grandmaster':
+    case 'expert':
       return 'expert';
     case 'deity':
+    case 'master':
       return 'master';
     default:
       return 'amateur';
+  }
+}
+
+export function skillTierLabel(tier: string): string {
+  switch (tier) {
+    case 'scholar':
+    case 'beginner':
+      return '入门';
+    case 'novice':
+      return '新手';
+    case 'strategist':
+    case 'amateur':
+      return '业余';
+    case 'advanced':
+      return '进阶';
+    case 'grandmaster':
+    case 'expert':
+      return '大师';
+    case 'deity':
+    case 'master':
+      return '满力';
+    default:
+      return '业余';
   }
 }
 

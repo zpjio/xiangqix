@@ -1,11 +1,11 @@
 /**
- * Human vs engine (人机对弈) — difficulty presets and pure helpers.
- * Maps named levels onto AnalyzeOpts (movetime / depth) + UCI Skill Level
+ * Human vs engine (人机对弈) — calibrated 6-tier difficulty presets and move-budget helpers.
+ * Maps named levels onto AnalyzeOpts (movetime / depth) + UCI Skill Level / UCI_Elo
  * + OwnBook / BookVariety for opening repertoire variety.
  *
- * Skill Level < 20 enables the engine's deliberate weaker-move picker and depth
- * cap; 20 is full strength. OwnBook uses the built-in classical repertoire with
- * weighted random picks while still in book.
+ * Tiers step cleanly by ~300-350 Elo from 1000 to 2350, topped by `master` ("满力")
+ * running at full unrestricted strength (`limitStrength=false`, `Skill Level=20`)
+ * with time-budgeted or clock-aware search instead of an unpredictable fixed depth.
  */
 
 import type { Side } from "./fen";
@@ -20,10 +20,26 @@ export type PlayDifficultyId =
 
 export type PlayHumanSideChoice = "red" | "black" | "random";
 
+export type FullStrengthMoveTimeMs = 3000 | 5000 | 10000 | 20000;
+
+export const FULL_STRENGTH_MOVETIME_OPTIONS: readonly {
+  ms: FullStrengthMoveTimeMs;
+  label: string;
+}[] = [
+  { ms: 3000, label: "3秒" },
+  { ms: 5000, label: "5秒" },
+  { ms: 10000, label: "10秒" },
+  { ms: 20000, label: "20秒" },
+] as const;
+
+export const DEFAULT_FULL_STRENGTH_MOVETIME_MS: FullStrengthMoveTimeMs = 5000;
+
 /** thinktype: 0 = movetime, 1 = depth (matches Tauri AnalyzeOpts). */
 export type PlayDifficulty = {
   id: PlayDifficultyId;
   label: string;
+  /** Short scale subtitle for UI badges (e.g. "1650" or "极限"). */
+  scaleHint: string;
   thinktype: 0 | 1;
   thinktimeSec: number;
   thinkdepth: number;
@@ -36,7 +52,7 @@ export type PlayDifficulty = {
   uciElo: number;
   /** Enable built-in UCI OwnBook for opening variety. */
   ownBook: boolean;
-  /** UCI `BookVariety` 0..=100 (0 = always top-weight book move). */
+  /** UCI `BookVariety` 0..=100 (0 = always top-weight strongest book move). */
   bookVariety: number;
 };
 
@@ -44,9 +60,10 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   {
     id: "beginner",
     label: "入门",
+    scaleHint: "1000",
     thinktype: 0,
-    thinkdepth: 3,
-    thinktimeSec: 1,
+    thinkdepth: 4,
+    thinktimeSec: 2,
     movetimeMs: 400,
     skillLevel: 2,
     limitStrength: true,
@@ -57,9 +74,10 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   {
     id: "novice",
     label: "新手",
+    scaleHint: "1300",
     thinktype: 0,
-    thinkdepth: 4,
-    thinktimeSec: 1,
+    thinkdepth: 5,
+    thinktimeSec: 2,
     movetimeMs: 600,
     skillLevel: 5,
     limitStrength: true,
@@ -70,10 +88,11 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   {
     id: "amateur",
     label: "业余",
+    scaleHint: "1650",
     thinktype: 0,
-    thinkdepth: 6,
-    thinktimeSec: 1,
-    movetimeMs: 900,
+    thinkdepth: 7,
+    thinktimeSec: 3,
+    movetimeMs: 1000,
     skillLevel: 9,
     limitStrength: true,
     uciElo: 1650,
@@ -83,44 +102,46 @@ export const PLAY_DIFFICULTIES: readonly PlayDifficulty[] = [
   {
     id: "advanced",
     label: "进阶",
+    scaleHint: "2000",
     thinktype: 0,
-    thinkdepth: 9,
-    thinktimeSec: 2,
+    thinkdepth: 10,
+    thinktimeSec: 4,
     movetimeMs: 1800,
     skillLevel: 13,
     limitStrength: true,
     uciElo: 2000,
     ownBook: true,
-    bookVariety: 55,
+    bookVariety: 50,
   },
   {
     id: "expert",
-    label: "专业",
+    label: "大师",
+    scaleHint: "2350",
     thinktype: 0,
-    thinkdepth: 13,
-    thinktimeSec: 4,
+    thinkdepth: 14,
+    thinktimeSec: 6,
     movetimeMs: 3500,
     skillLevel: 17,
     limitStrength: true,
     uciElo: 2350,
     ownBook: true,
-    bookVariety: 50,
+    bookVariety: 35,
   },
   {
     id: "master",
-    label: "大师",
-    // Depth mode: returns as soon as depth is reached. thinktimeSec is only the
-    // host wait. If a position exceeds this budget, the host stops the search
-    // and plays the best move of the last finished iteration.
-    thinktype: 1,
-    thinkdepth: 24,
-    thinktimeSec: 90,
-    movetimeMs: 8000,
+    label: "满力",
+    scaleHint: "极限",
+    // Time-budgeted full strength: reaches very deep endgames without stalling
+    // unpredictably on sharp middlegames, and adapts seamlessly to chess clocks.
+    thinktype: 0,
+    thinkdepth: 30,
+    thinktimeSec: 15,
+    movetimeMs: 5000, // matches DEFAULT_FULL_STRENGTH_MOVETIME_MS
     skillLevel: 20,
     limitStrength: false,
     uciElo: 2800,
     ownBook: true,
-    bookVariety: 35,
+    bookVariety: 0,
   },
 ] as const;
 
@@ -156,10 +177,53 @@ export function resolveHumanSide(choice: PlayHumanSideChoice): Side {
   return choice;
 }
 
+/**
+ * Compute the effective per-move search time (ms) for a Play-vs-Engine reply:
+ * - Without a chess clock: `master` uses `fullStrengthMoveTimeMs` (3s/5s/10s/20s),
+ *   other tiers use their calibrated `movetimeMs`.
+ * - With an active chess clock: `master` allocates dynamically from remaining time
+ *   + increment (`remain / 28 + inc * 0.75`, safely capped at `min(25% remain, 25s)`);
+ *   weaker tiers cap their normal time by the same safety ceiling so the bot never flags.
+ */
+export function computePlayMoveBudgetMs(opts: {
+  difficultyId: PlayDifficultyId;
+  fullStrengthMoveTimeMs?: FullStrengthMoveTimeMs;
+  clockEnabled?: boolean;
+  botRemainMs?: number | null;
+  incrementMs?: number;
+}): number {
+  const d = difficultyById(opts.difficultyId);
+  const baseMs =
+    d.id === "master"
+      ? (opts.fullStrengthMoveTimeMs ?? DEFAULT_FULL_STRENGTH_MOVETIME_MS)
+      : d.movetimeMs;
+
+  if (
+    !opts.clockEnabled ||
+    opts.botRemainMs == null ||
+    !Number.isFinite(opts.botRemainMs) ||
+    opts.botRemainMs <= 0
+  ) {
+    return baseMs;
+  }
+
+  const remain = Math.max(0, opts.botRemainMs);
+  const inc = Math.max(0, opts.incrementMs ?? 0);
+  const safeCapMs = Math.max(250, Math.min(Math.round(remain * 0.25), 25_000));
+
+  if (d.id === "master") {
+    const dynamicMs = Math.round(remain / 28 + inc * 0.75);
+    const floorMs = Math.min(400, safeCapMs);
+    return Math.max(floorMs, Math.min(dynamicMs, safeCapMs));
+  }
+
+  return Math.max(200, Math.min(baseMs, safeCapMs));
+}
+
 /** AnalyzeOpts fields for a one-shot engine reply. */
 export function analyzeOptsForDifficulty(
   id: PlayDifficultyId,
-  opts?: { useOpeningBook?: boolean },
+  opts?: { useOpeningBook?: boolean; movetimeOverrideMs?: number },
 ): {
   multipv: number;
   ponder: boolean;
@@ -175,13 +239,15 @@ export function analyzeOptsForDifficulty(
 } {
   const d = difficultyById(id);
   const ownBook = opts?.useOpeningBook ?? d.ownBook;
+  const movetimeMs = Math.max(200, Math.round(opts?.movetimeOverrideMs ?? d.movetimeMs));
+  const thinktimeSec = Math.max(d.thinktimeSec, Math.ceil(movetimeMs / 1000) + 5);
   return {
     multipv: 1,
     ponder: false,
     thinktype: d.thinktype,
-    thinktimeSec: d.thinktimeSec,
+    thinktimeSec,
     thinkdepth: d.thinkdepth,
-    movetimeMs: d.movetimeMs,
+    movetimeMs,
     skillLevel: d.skillLevel,
     limitStrength: d.limitStrength,
     uciElo: d.uciElo,
@@ -268,13 +334,13 @@ export function validatePlayDifficultyTable(): string[] {
     !master ||
     master.skillLevel !== 20 ||
     master.limitStrength ||
-    master.thinktype !== 1 ||
-    master.thinkdepth < 22 ||
+    master.thinktype !== 0 ||
+    master.movetimeMs < 3000 ||
     !master.ownBook ||
-    master.bookVariety > 40
+    master.bookVariety !== 0
   ) {
     errors.push(
-      "master must be full strength (limitStrength=false, Skill Level 20), depth >= 22, and OwnBook on with tight variety (<= 40)",
+      "master must be full strength (limitStrength=false, Skill Level 20), time-budgeted (>= 3000ms), and OwnBook on with bookVariety=0",
     );
   }
   if (!ids.has(DEFAULT_PLAY_DIFFICULTY)) {

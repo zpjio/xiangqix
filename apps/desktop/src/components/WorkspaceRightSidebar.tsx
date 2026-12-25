@@ -139,6 +139,11 @@ export interface WorkspaceRightSidebarProps {
   handicap: HandicapType;
   skillTier: EngineSkillTier;
   playUseOpeningBook: boolean;
+  playFullStrengthMoveTimeMs: import('../playVsEngine').FullStrengthMoveTimeMs;
+  effectiveThreads?: number | null;
+  effectiveHashMb?: number | null;
+  engineIsBuiltin?: boolean;
+  builtinTbReady?: boolean;
   playCustomPosition: { pieces: Piece[]; turn: Camp } | null;
   clockPresetId: ChessClockPresetId;
   clockPaused: boolean;
@@ -242,6 +247,8 @@ export interface WorkspaceRightSidebarProps {
   ) => void;
   onChangeSkillTier: (tier: EngineSkillTier) => void;
   onChangePlayUseOpeningBook: (enabled: boolean) => void;
+  onChangePlayFullStrengthMoveTimeMs: (ms: import('../playVsEngine').FullStrengthMoveTimeMs) => void;
+  onPlayMoveNow: () => void;
   onChangeClockPreset: (preset: ChessClockPresetId) => void;
   onToggleClockPaused: () => void;
   onOfferDraw: () => void;
@@ -913,6 +920,12 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             handicap={props.handicap}
             skillTier={props.skillTier}
             playUseOpeningBook={props.playUseOpeningBook}
+            playFullStrengthMoveTimeMs={props.playFullStrengthMoveTimeMs}
+            effectiveThreads={props.effectiveThreads}
+            effectiveHashMb={props.effectiveHashMb}
+            engineIsBuiltin={props.engineIsBuiltin}
+            engineLabel={props.engineLabel}
+            builtinTbReady={props.builtinTbReady}
             playCustomPosition={props.playCustomPosition}
             clockPresetId={props.clockPresetId}
             clockPaused={props.clockPaused}
@@ -926,6 +939,9 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
             onStartPlayGame={props.onStartPlayGame}
             onChangeSkillTier={props.onChangeSkillTier}
             onChangePlayUseOpeningBook={props.onChangePlayUseOpeningBook}
+            onChangePlayFullStrengthMoveTimeMs={props.onChangePlayFullStrengthMoveTimeMs}
+            onPlayMoveNow={props.onPlayMoveNow}
+            onOpenEngineSettings={() => props.onOpenModal('settings', { settingsTab: 'engine' })}
             onChangeClockPreset={props.onChangeClockPreset}
             onToggleClockPaused={props.onToggleClockPaused}
             onOfferDraw={props.onOfferDraw}

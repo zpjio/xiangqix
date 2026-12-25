@@ -58,6 +58,8 @@ import { useStudySessionState } from './hooks/useStudySessionState';
 import { useWorkspaceHotkeys } from './hooks/useWorkspaceHotkeys';
 import { subscribeXqWasmStatus } from './wasm/xqCoreWasm';
 import { loadPrefs } from './prefs';
+import type { FullStrengthMoveTimeMs } from './playVsEngine';
+import { skillTierLabel } from './utils/gameRecordMapper';
 import { useEngineScheduler } from './state/engineScheduler';
 import { computeDualQuotaPreview } from './state/workspaceSessions';
 import { saveStudySnapshot, type StudySnapshot } from './studySession';
@@ -115,6 +117,8 @@ export default function App() {
   const [playUseOpeningBook, setPlayUseOpeningBook] = useState<boolean>(
     initialPrefs.playUseOpeningBook ?? true,
   );
+  const [playFullStrengthMoveTimeMs, setPlayFullStrengthMoveTimeMs] =
+    useState<FullStrengthMoveTimeMs>(initialPrefs.playFullStrengthMoveTimeMs);
 
   // 2. 工作区与棋盘主状态
   const [workspace, setWorkspace] = useState<WorkspaceMode>('study');
@@ -591,6 +595,7 @@ export default function App() {
     hasBoardAnnotations,
     setBoardAnnotations,
     playUseOpeningBook,
+    playFullStrengthMoveTimeMs,
   });
 
   const link = useLinkController({
@@ -714,6 +719,7 @@ export default function App() {
     cloudBookEnabled,
     cloudBookEndpoint,
     playUseOpeningBook,
+    playFullStrengthMoveTimeMs,
     impactEffect,
     setImpactEffect,
     importBannerMessage,
@@ -1352,14 +1358,7 @@ export default function App() {
           : gameplay.handicap === 'left-horse'
             ? '让左马'
             : '让双马';
-    const tierLabel =
-      gameplay.skillTier === 'scholar'
-        ? '初级'
-        : gameplay.skillTier === 'strategist'
-          ? '中级'
-          : gameplay.skillTier === 'grandmaster'
-            ? '高级'
-            : '大师';
+    const tierLabel = skillTierLabel(gameplay.skillTier);
     const isLocalPvp = gameplay.playOpponentMode === 'local-pvp';
     const redPlayer = isLocalPvp
       ? '红方棋手'
@@ -1519,6 +1518,8 @@ export default function App() {
     cloudBookChannel: cloudBookAccess.channel,
     playUseOpeningBook,
     onChangePlayUseOpeningBook: setPlayUseOpeningBook,
+    playFullStrengthMoveTimeMs,
+    onChangePlayFullStrengthMoveTimeMs: setPlayFullStrengthMoveTimeMs,
     selectedPieceId,
     legalTargets,
     lastMove,
@@ -1579,6 +1580,7 @@ export default function App() {
     return (
       <LinkMiniHud
         uiState={link.uiState}
+        stylePreset={link.config.style}
         emergencyHotkey={link.config.advanced.emergencyHotkey}
         resyncing={link.resyncing}
         studyAnalysisEnabled={resolveEffectiveStudyAnalysis(link.config, link.uiState.mode)}
@@ -1608,6 +1610,16 @@ export default function App() {
           void handleConfirmLinkAutoPlayRisk();
         }}
         onCancelAutoPlayRisk={() => setPendingLinkAutoPlayRiskConfirm(false)}
+        onUpgradeToFullPower={() => {
+          void link
+            .updateConfig({ ...link.config, style: 'calm' })
+            .then(() => {
+              link.dismissGameOverSuggestion();
+              setStatusMessage('已切换自动走棋为「全力」档（单步上限 14s），下局自动生效');
+            })
+            .catch((e) => setStatusMessage(`切换思考节奏失败：${String(e)}`));
+        }}
+        onDismissFullPowerSuggestion={link.dismissGameOverSuggestion}
         onSwitchMode={(mode) => {
           void handleSwitchLinkMode(mode);
         }}
@@ -1677,6 +1689,7 @@ export default function App() {
       <AppTopBanners
         isRootFileDragging={lib.isRootFileDragging}
         linkUiState={link.uiState}
+        linkStylePreset={link.config.style}
         emergencyHotkey={link.config.advanced.emergencyHotkey}
         workspace={workspace}
         linkResyncing={link.resyncing}
@@ -1688,6 +1701,16 @@ export default function App() {
           void handleConfirmLinkAutoPlayRisk();
         }}
         onCancelLinkAutoPlayRisk={() => setPendingLinkAutoPlayRiskConfirm(false)}
+        onUpgradeLinkToFullPower={() => {
+          void link
+            .updateConfig({ ...link.config, style: 'calm' })
+            .then(() => {
+              link.dismissGameOverSuggestion();
+              setStatusMessage('已切换自动走棋为「全力」档（单步上限 14s），下局自动生效');
+            })
+            .catch((e) => setStatusMessage(`切换思考节奏失败：${String(e)}`));
+        }}
+        onDismissLinkFullPowerSuggestion={link.dismissGameOverSuggestion}
         onSwitchLinkMode={(mode) => {
           void handleSwitchLinkMode(mode);
         }}

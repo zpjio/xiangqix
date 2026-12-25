@@ -1,9 +1,11 @@
 import type { GameReviewProfile } from "./gameReview";
 import {
+  DEFAULT_FULL_STRENGTH_MOVETIME_MS,
   DEFAULT_PLAY_DIFFICULTY,
   DEFAULT_PLAY_SIDE,
   isPlayDifficultyId,
   isPlayHumanSideChoice,
+  type FullStrengthMoveTimeMs,
   type PlayDifficultyId,
   type PlayHumanSideChoice,
 } from "./playVsEngine";
@@ -81,6 +83,7 @@ export type DesktopPrefs = {
   playDifficulty: PlayDifficultyId;
   playPeekAnalysis: boolean;
   playUseOpeningBook: boolean;
+  playFullStrengthMoveTimeMs: FullStrengthMoveTimeMs;
   reviewSpeed: ReviewSpeed;
   gameReviewProfile: GameReviewProfile;
   boardTheme: BoardTheme;
@@ -131,6 +134,7 @@ export const DEFAULT_PREFS: DesktopPrefs = {
   playDifficulty: DEFAULT_PLAY_DIFFICULTY,
   playPeekAnalysis: false,
   playUseOpeningBook: true,
+  playFullStrengthMoveTimeMs: DEFAULT_FULL_STRENGTH_MOVETIME_MS,
   reviewSpeed: "normal",
   gameReviewProfile: "standard",
   boardTheme: "xuan-rosewood",
@@ -237,6 +241,11 @@ function parseSidebarWidth(v: unknown): number {
   return DEFAULT_PREFS.sidebarWidth;
 }
 
+function parseFullStrengthMoveTimeMs(v: unknown): FullStrengthMoveTimeMs {
+  if (v === 3000 || v === 5000 || v === 10000 || v === 20000) return v;
+  return DEFAULT_FULL_STRENGTH_MOVETIME_MS;
+}
+
 function parseClockPresetId(v: unknown): ChessClockPresetId {
   if (v === "none" || v === "blitz-5-3" || v === "rapid-10-5" || v === "classical-20-10") {
     return v;
@@ -299,8 +308,13 @@ export function loadPrefs(): DesktopPrefs {
         typeof parsed.playPeekAnalysis === "boolean"
           ? parsed.playPeekAnalysis
           : DEFAULT_PREFS.playPeekAnalysis,
-      // Always enable opening book in Play mode (varied per difficulty tier via bookVariety).
-      playUseOpeningBook: true,
+      playUseOpeningBook:
+        typeof parsed.playUseOpeningBook === "boolean"
+          ? parsed.playUseOpeningBook
+          : DEFAULT_PREFS.playUseOpeningBook,
+      playFullStrengthMoveTimeMs: parseFullStrengthMoveTimeMs(
+        parsed.playFullStrengthMoveTimeMs,
+      ),
       reviewSpeed: parseReviewSpeed(parsed.reviewSpeed),
       gameReviewProfile: parseGameReviewProfile(parsed.gameReviewProfile),
       boardTheme: parseBoardTheme(parsed.boardTheme),

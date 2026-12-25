@@ -12,10 +12,12 @@ import {
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   Unplug,
+  X,
 } from 'lucide-react';
 import { formatHotkeyLabel } from '../../linkBridge';
-import type { LinkMode, LinkUiState, SessionState } from '../../types/link';
+import type { LinkMode, LinkUiState, SessionState, StylePreset } from '../../types/link';
 import type { WorkspaceMode } from '../../types/xiangqi';
 
 export type LinkBannerTone = 'autoplay' | 'paused' | 'warning' | 'observe';
@@ -213,8 +215,67 @@ export function derivePauseGuidance(
   return { text: raw, needsWindowWake: false };
 }
 
+export interface FullPowerUpgradeSuggestion {
+  outcome: 'loss' | 'draw';
+  currentStyleLabel: string;
+  text: string;
+  miniText: string;
+}
+
+const FULL_POWER_SUGGEST_MIN_PLY = 12;
+const FULL_POWER_SUGGEST_MIN_OUR_MOVES = 4;
+
+/**
+ * When AutoPlay completes a genuine game (not a short drop-in or timeout loss)
+ * with a draw or loss while running on Fast/Balanced, gently suggest upgrading
+ * to the Calm ("全力") preset (up to 14s/move) for stronger play next game.
+ */
+export function deriveFullPowerUpgradeSuggestion(
+  uiState: Pick<LinkUiState, 'sessionState' | 'mode' | 'lastGameOver'>,
+  style?: StylePreset,
+): FullPowerUpgradeSuggestion | null {
+  if (uiState.sessionState !== 'game_over') return null;
+  const go = uiState.lastGameOver;
+  if (!go) return null;
+  if (uiState.mode !== 'auto_play' || go.mode !== 'auto_play') return null;
+  if (!style || style === 'calm') return null;
+  if (go.ply < FULL_POWER_SUGGEST_MIN_PLY || go.ourMoves < FULL_POWER_SUGGEST_MIN_OUR_MOVES) {
+    return null;
+  }
+  // Never recommend slower/deeper thinking if we lost on time.
+  if (/超时/.test(go.reason)) return null;
+
+  let outcome: 'loss' | 'draw' | null = null;
+  if (go.result === '1/2-1/2') {
+    outcome = 'draw';
+  } else if (
+    (go.result === '1-0' && go.ourSide === 'black') ||
+    (go.result === '0-1' && go.ourSide === 'red')
+  ) {
+    outcome = 'loss';
+  }
+  if (!outcome) return null;
+
+  const currentStyleLabel = style === 'fast' ? '快棋' : '均衡';
+  if (outcome === 'loss') {
+    return {
+      outcome,
+      currentStyleLabel,
+      text: `本局落败 · 当前为「${currentStyleLabel}」档，可切「全力」（单步上限 14s）提升下局棋力`,
+      miniText: `本局落败 · 切「全力」提棋力`,
+    };
+  }
+  return {
+    outcome,
+    currentStyleLabel,
+    text: `本局和棋 · 当前为「${currentStyleLabel}」档，想争胜可切「全力」（单步上限 14s）加深计算`,
+    miniText: `本局和棋 · 切「全力」加深算`,
+  };
+}
+
 export interface LinkSessionBarProps {
   uiState: LinkUiState;
+  stylePreset?: StylePreset;
   emergencyHotkey?: string;
   workspace?: WorkspaceMode;
   resyncing?: boolean;
@@ -224,6 +285,8 @@ export interface LinkSessionBarProps {
   pendingAutoPlayRiskConfirm?: boolean;
   onConfirmAutoPlayRisk?: () => void;
   onCancelAutoPlayRisk?: () => void;
+  onUpgradeToFullPower?: () => void;
+  onDismissFullPowerSuggestion?: () => void;
   onSwitchMode?: (mode: LinkMode) => void;
   onRequireAutoPlayAccount?: () => void;
   onSnapToLive?: () => void;
@@ -257,6 +320,7 @@ const TONE_BADGE_CLASS: Record<LinkBannerTone, string> = {
 
 export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   uiState,
+  stylePreset,
   emergencyHotkey = 'CommandOrControl+Alt+P',
   workspace = 'study',
   resyncing = false,
@@ -266,6 +330,8 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
   pendingAutoPlayRiskConfirm = false,
   onConfirmAutoPlayRisk,
   onCancelAutoPlayRisk,
+  onUpgradeToFullPower,
+  onDismissFullPowerSuggestion,
   onSwitchMode,
   onRequireAutoPlayAccount,
   onSnapToLive,
@@ -308,10 +374,14 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
     ? (uiState.ourSide ?? (uiState.lastOrientation === 'black_bottom' ? 'black' : uiState.lastOrientation === 'red_bottom' ? 'red' : null))
     : null;
   const pauseGuidance = derivePauseGuidance(p.isPaused, uiState.lastWarning);
+  const fullPowerSuggestion = onUpgradeToFullPower
+    ? deriveFullPowerUpgradeSuggestion(uiState, stylePreset)
+    : null;
   const showPauseSubBar =
     Boolean(pauseGuidance && !pauseGuidance.isRoutineManual) ||
     p.needsResync ||
-    pendingAutoPlayRiskConfirm;
+    pendingAutoPlayRiskConfirm ||
+    Boolean(fullPowerSuggestion);
 
   return (
     <div
@@ -686,6 +756,32 @@ export const LinkSessionBar: React.FC<LinkSessionBarProps> = ({
                     className="h-6 px-2.5 rounded-md xq-btn-secondary text-xs cursor-pointer"
                   >
                     打开连线设置
+                  </button>
+                )}
+              </div>
+            </>
+          ) : fullPowerSuggestion && onUpgradeToFullPower ? (
+            <>
+              <div className="flex items-center gap-1.5 min-w-0 flex-1 text-[var(--xq-accent-gold)]">
+                <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate">{fullPowerSuggestion.text}</span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onUpgradeToFullPower}
+                  className="h-6 px-2.5 rounded-md xq-btn-option-active text-xs font-medium cursor-pointer"
+                >
+                  切为全力
+                </button>
+                {onDismissFullPowerSuggestion && (
+                  <button
+                    type="button"
+                    onClick={onDismissFullPowerSuggestion}
+                    aria-label="关闭全力模式建议"
+                    className="p-1 rounded xq-text-muted hover:text-[var(--xq-text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
                   </button>
                 )}
               </div>

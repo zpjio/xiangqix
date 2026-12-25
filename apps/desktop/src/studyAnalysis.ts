@@ -37,9 +37,9 @@ export const SYNC_STUDY_SINGLE_MOVE_DEBOUNCE_MS = 75;
 /** Coalescing debounce window (ms) for rapid multi-move bursts during Link Observe. */
 export const SYNC_STUDY_DEBOUNCE_MS = 220;
 
-/** Standard budgeted search cap for Link Observe sync analysis. */
-export const SYNC_STUDY_STANDARD_MOVETIME_MS = 1200;
-export const SYNC_STUDY_STANDARD_DEPTH = 18;
+/** Standard budgeted search cap for Link Observe sync analysis (gives MultiPV=2 enough depth). */
+export const SYNC_STUDY_STANDARD_MOVETIME_MS = 2200;
+export const SYNC_STUDY_STANDARD_DEPTH = 20;
 
 /** Fast budgeted search cap for low-end machines or backpressure step-down. */
 export const SYNC_STUDY_FAST_MOVETIME_MS = 600;

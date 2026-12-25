@@ -2,17 +2,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRightCircle,
+  BookOpen,
   ChevronDown,
   ChevronUp,
   Clock,
+  Cpu,
   Flag,
   Pause,
   Play,
   Scale,
   Settings2,
   Swords,
+  Zap,
 } from 'lucide-react';
 import { CHESS_CLOCK_PRESETS } from '../constants/xiangqiConstants';
+import {
+  DEFAULT_FULL_STRENGTH_MOVETIME_MS,
+  FULL_STRENGTH_MOVETIME_OPTIONS,
+  type FullStrengthMoveTimeMs,
+} from '../playVsEngine';
 import type {
   Camp,
   ChessClockPresetId,
@@ -30,6 +38,12 @@ export interface PlayWorkbenchProps {
   handicap: HandicapType;
   skillTier: EngineSkillTier;
   playUseOpeningBook?: boolean;
+  playFullStrengthMoveTimeMs?: FullStrengthMoveTimeMs;
+  effectiveThreads?: number | null;
+  effectiveHashMb?: number | null;
+  engineIsBuiltin?: boolean;
+  engineLabel?: string;
+  builtinTbReady?: boolean;
   playCustomPosition: { pieces: Piece[]; turn: Camp } | null;
   clockPresetId: ChessClockPresetId;
   clockPaused: boolean;
@@ -49,6 +63,9 @@ export interface PlayWorkbenchProps {
   ) => void;
   onChangeSkillTier: (tier: EngineSkillTier) => void;
   onChangePlayUseOpeningBook?: (enabled: boolean) => void;
+  onChangePlayFullStrengthMoveTimeMs?: (ms: FullStrengthMoveTimeMs) => void;
+  onPlayMoveNow?: () => void;
+  onOpenEngineSettings?: () => void;
   onChangeClockPreset: (presetId: ChessClockPresetId) => void;
   onToggleClockPaused: () => void;
   onOfferDraw: () => void;
@@ -74,11 +91,26 @@ interface MoveRoundRow {
 }
 
 const SKILL_TIER_LABELS: Record<EngineSkillTier, string> = {
-  scholar: '初级',
-  strategist: '中级',
-  grandmaster: '高级',
-  deity: '大师',
+  scholar: '入门',
+  novice: '新手',
+  strategist: '业余',
+  advanced: '进阶',
+  grandmaster: '大师',
+  deity: '满力',
 };
+
+const SKILL_TIER_OPTIONS: Array<{
+  id: EngineSkillTier;
+  label: string;
+  title: string;
+}> = [
+  { id: 'scholar', label: '入门', title: '入门 · 适合刚接触象棋的新手' },
+  { id: 'novice', label: '新手', title: '新手 · 初识杀法与基础子力配合' },
+  { id: 'strategist', label: '业余', title: '业余 · 业余中坚水平，推荐起步' },
+  { id: 'advanced', label: '进阶', title: '进阶 · 业余高段 / 俱乐部强手水平' },
+  { id: 'grandmaster', label: '大师', title: '大师 · 地方大师级强度' },
+  { id: 'deity', label: '满力', title: '满力 · 解除限力，按时间预算全力搜索' },
+];
 
 const HANDICAP_LABELS: Record<HandicapType, string> = {
   even: '分先',
@@ -109,6 +141,13 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
   playHumanCamp,
   handicap,
   skillTier,
+  playUseOpeningBook = true,
+  playFullStrengthMoveTimeMs = DEFAULT_FULL_STRENGTH_MOVETIME_MS,
+  effectiveThreads,
+  effectiveHashMb,
+  engineIsBuiltin = true,
+  engineLabel,
+  builtinTbReady = false,
   playCustomPosition,
   clockPresetId,
   clockPaused,
@@ -121,6 +160,10 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
   playActionNotice,
   onStartPlayGame,
   onChangeSkillTier,
+  onChangePlayUseOpeningBook,
+  onChangePlayFullStrengthMoveTimeMs,
+  onPlayMoveNow,
+  onOpenEngineSettings,
   onChangeClockPreset,
   onToggleClockPaused,
   onOfferDraw,
@@ -444,22 +487,25 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
 
             {/* 3. 电脑棋力（仅人机模式） */}
             {playOpponentMode === 'ai' && (
-              <div className="space-y-1.5">
-                <label className="text-xs xq-text-secondary font-medium">3. 电脑棋力</label>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {(
-                    [
-                      { id: 'scholar', label: '初级' },
-                      { id: 'strategist', label: '中级' },
-                      { id: 'grandmaster', label: '高级' },
-                      { id: 'deity', label: '大师' },
-                    ] as const
-                  ).map((t) => (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs xq-text-secondary font-medium">3. 电脑棋力</label>
+                  {skillTier === 'deity' && (
+                    <span className="text-[11px] xq-text-muted font-mono-tabular">
+                      {clockPresetId === 'none'
+                        ? `不限力 · ${(playFullStrengthMoveTimeMs / 1000).toFixed(0)}秒/步`
+                        : '不限力 · 随棋钟分配'}
+                    </span>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {SKILL_TIER_OPTIONS.map((t) => (
                     <button
                       key={t.id}
                       type="button"
+                      title={t.title}
                       onClick={() => onChangeSkillTier(t.id)}
-                      className={`py-1.5 rounded-md text-center text-xs cursor-pointer ${
+                      className={`py-1.5 px-2 rounded-md text-center text-xs font-medium cursor-pointer ${
                         skillTier === t.id ? 'xq-btn-option-active' : 'xq-btn-option'
                       }`}
                     >
@@ -467,6 +513,99 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
                     </button>
                   ))}
                 </div>
+
+                {/* 满力专属：单步用时 + 算力状态透传 */}
+                {skillTier === 'deity' && (
+                  <div className="rounded-md border xq-border bg-[var(--xq-bg-canvas)]/70 p-2 space-y-2">
+                    {clockPresetId === 'none' ? (
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="xq-text-secondary font-medium">满力单步用时</span>
+                          <span className="xq-text-muted">思考中可点「立即落子」</span>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1">
+                          {FULL_STRENGTH_MOVETIME_OPTIONS.map((opt) => (
+                            <button
+                              key={opt.ms}
+                              type="button"
+                              onClick={() => onChangePlayFullStrengthMoveTimeMs?.(opt.ms)}
+                              className={`py-1 rounded text-center text-[11px] font-mono-tabular cursor-pointer ${
+                                playFullStrengthMoveTimeMs === opt.ms
+                                  ? 'xq-btn-option-active'
+                                  : 'xq-btn-option'
+                              }`}
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="text-[11px] xq-text-secondary leading-relaxed">
+                        已启用棋钟（{activeClockShortLabel}），满力将按剩余时间与加秒动态分配思考用时。
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1.5 border-t xq-border text-[11px]">
+                      <div className="flex items-center gap-1.5 min-w-0 xq-text-muted">
+                        <Cpu className="w-3 h-3 text-[var(--xq-accent-gold)] shrink-0" />
+                        <span className="truncate font-mono-tabular">
+                          {engineIsBuiltin ? '内置 NNUE' : engineLabel || '外部引擎'} ·{' '}
+                          {effectiveThreads ?? 4}核 / {effectiveHashMb ?? 128}MB
+                          {builtinTbReady ? ' · 残局库' : ''}
+                        </span>
+                      </div>
+                      {onOpenEngineSettings && (
+                        <button
+                          type="button"
+                          onClick={onOpenEngineSettings}
+                          className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer shrink-0 font-medium"
+                        >
+                          调整算力
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* 电脑开局库开关 */}
+                {onChangePlayUseOpeningBook && (
+                  <div className="flex items-center justify-between gap-2 px-2 py-1.5 rounded-md border xq-border bg-[var(--xq-bg-canvas)]/50">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <BookOpen className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-medium xq-text-primary leading-tight">
+                          电脑使用开局库
+                        </div>
+                        <div className="text-[10px] xq-text-muted leading-tight mt-0.5 truncate">
+                          {playUseOpeningBook
+                            ? skillTier === 'deity'
+                              ? '开启 · 满力仅走主线最优谱着'
+                              : '开启 · 开局更贴近实战谱着'
+                            : '关闭 · 引擎从第 1 手纯计算'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={playUseOpeningBook}
+                      aria-label="电脑使用开局库"
+                      onClick={() => onChangePlayUseOpeningBook(!playUseOpeningBook)}
+                      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors cursor-pointer ${
+                        playUseOpeningBook
+                          ? 'bg-[var(--xq-accent-gold)]'
+                          : 'bg-[var(--xq-border-strong)]'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          playUseOpeningBook ? 'translate-x-4.5' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                )}
               </div>
             )}
 
@@ -496,23 +635,35 @@ export const PlayWorkbench: React.FC<PlayWorkbenchProps> = React.memo(({
         )}
       </div>
 
-      {/* 常驻对局控制栏（提和 / 认输 / 计时暂停） */}
+      {/* 常驻对局控制栏（思考中可立即落子 / 提和 / 认输 / 计时暂停） */}
       <div className="flex items-center gap-1.5 shrink-0">
-        <button
-          type="button"
-          disabled={!!effectiveTerminal || isBotThinking || isEvaluatingDraw}
-          onClick={onOfferDraw}
-          className="flex-1 py-1.5 px-2 rounded-lg border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
-        >
-          <Scale className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
-          <span className="truncate">
-            {isEvaluatingDraw
-              ? '评估中…'
-              : playOpponentMode === 'local-pvp'
-                ? '双方议和'
-                : '向电脑提和'}
-          </span>
-        </button>
+        {isBotThinking && playOpponentMode === 'ai' && !effectiveTerminal && onPlayMoveNow ? (
+          <button
+            type="button"
+            onClick={onPlayMoveNow}
+            title="立即终止当前深度搜索，让电脑直接走出已算出的最佳着法"
+            className="flex-1 py-1.5 px-2 rounded-lg border border-[var(--xq-accent-gold)]/55 bg-[var(--xq-accent-gold)]/12 text-[var(--xq-accent-gold)] hover:bg-[var(--xq-accent-gold)]/20 flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+          >
+            <Zap className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">立即落子</span>
+          </button>
+        ) : (
+          <button
+            type="button"
+            disabled={!!effectiveTerminal || isBotThinking || isEvaluatingDraw}
+            onClick={onOfferDraw}
+            className="flex-1 py-1.5 px-2 rounded-lg border xq-border xq-elevated hover:bg-[var(--xq-bg-hover)] disabled:opacity-45 disabled:cursor-not-allowed flex items-center justify-center gap-1.5 text-xs font-medium cursor-pointer"
+          >
+            <Scale className="w-3.5 h-3.5 text-[var(--xq-accent-gold)] shrink-0" />
+            <span className="truncate">
+              {isEvaluatingDraw
+                ? '评估中…'
+                : playOpponentMode === 'local-pvp'
+                  ? '双方议和'
+                  : '向电脑提和'}
+            </span>
+          </button>
+        )}
         <button
           type="button"
           disabled={!!effectiveTerminal}

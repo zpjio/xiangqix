@@ -64,6 +64,7 @@ export interface BuildWorkspacePropsArgs {
   cloudBookEnabled: boolean;
   cloudBookChannel: 'locked' | 'free' | 'pro';
   playUseOpeningBook: boolean;
+  playFullStrengthMoveTimeMs: import('../playVsEngine').FullStrengthMoveTimeMs;
   selectedPieceId: string | null;
   legalTargets: Position[];
   lastMove: MoveRecord | null;
@@ -101,6 +102,7 @@ export interface BuildWorkspacePropsArgs {
   setHintArrow: React.Dispatch<React.SetStateAction<MultiPVArrow | null>>;
   onEnableCloudBook: () => void;
   onChangePlayUseOpeningBook: (enabled: boolean) => void;
+  onChangePlayFullStrengthMoveTimeMs: (ms: import('../playVsEngine').FullStrengthMoveTimeMs) => void;
   setInitialLibrarySearch: React.Dispatch<React.SetStateAction<string | null>>;
   setLibraryPositionSearchActive: React.Dispatch<React.SetStateAction<boolean>>;
   handleOpenModal: (
@@ -303,6 +305,11 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     handicap: a.gameplay.handicap,
     skillTier: a.gameplay.skillTier,
     playUseOpeningBook: a.playUseOpeningBook,
+    playFullStrengthMoveTimeMs: a.playFullStrengthMoveTimeMs,
+    effectiveThreads: a.eng.effectiveThreads,
+    effectiveHashMb: a.eng.effectiveHashMb,
+    engineIsBuiltin: a.eng.engineIsBuiltin,
+    builtinTbReady: a.eng.builtinTbReady,
     playCustomPosition: a.gameplay.playCustomPosition,
     clockPresetId: a.sess.clockPresetId,
     clockPaused: a.sess.clockPaused,
@@ -380,6 +387,8 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     onStartPlayGame: a.gameplay.handleStartPlayGame,
     onChangeSkillTier: a.gameplay.setSkillTier,
     onChangePlayUseOpeningBook: a.onChangePlayUseOpeningBook,
+    onChangePlayFullStrengthMoveTimeMs: a.onChangePlayFullStrengthMoveTimeMs,
+    onPlayMoveNow: a.gameplay.handlePlayMoveNow,
     onChangeClockPreset: a.gameplay.handleChangeClockPreset,
     onToggleClockPaused: a.gameplay.handleToggleClockPaused,
     onOfferDraw: a.gameplay.handlePlayOfferDraw,

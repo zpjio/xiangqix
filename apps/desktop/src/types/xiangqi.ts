@@ -183,7 +183,13 @@ export type WorkspaceMode =
 
 export type HandicapType = 'even' | 'move-first' | 'left-horse' | 'two-horses';
 export type PlayOpponentMode = 'ai' | 'local-pvp';
-export type EngineSkillTier = 'scholar' | 'strategist' | 'grandmaster' | 'deity';
+export type EngineSkillTier =
+  | 'scholar'
+  | 'novice'
+  | 'strategist'
+  | 'advanced'
+  | 'grandmaster'
+  | 'deity';
 export type EngineInstallStatus = 'missing' | 'installing' | 'ready';
 export type EngineProtocol = 'UCI' | 'UCCI';
 

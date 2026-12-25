@@ -57,6 +57,7 @@ export interface UseAppSideEffectsArgs {
   cloudBookEnabled: boolean;
   cloudBookEndpoint: string;
   playUseOpeningBook: boolean;
+  playFullStrengthMoveTimeMs: import('../playVsEngine').FullStrengthMoveTimeMs;
   autoDownloadUpdate: boolean;
   startupAnalysisMode: StartupAnalysisMode;
   lastAnalysisEnabled: boolean;
@@ -86,7 +87,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
-    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate, startupAnalysisMode, lastAnalysisEnabled, impactEffect, setImpactEffect,
+    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, playFullStrengthMoveTimeMs, autoDownloadUpdate, startupAnalysisMode, lastAnalysisEnabled, impactEffect, setImpactEffect,
     importBannerMessage, setImportBannerMessage, pieces, selectedPieceId, workspace, isBotThinking, turn,
     setLegalTargets, activeModal, studyMoveTree, activeMovesList, metadata, sessionStartPieces,
     sessionStartTurn, setExportedPgn,
@@ -134,6 +135,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
       cloudBookEnabled,
       cloudBookEndpoint,
       playUseOpeningBook,
+      playFullStrengthMoveTimeMs,
       autoDownloadUpdate,
       startupAnalysisMode,
       lastAnalysisEnabled,
@@ -144,7 +146,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     enginePath, engineWorkDir, evalFile,
     secondaryEnginePath, compareMode, engineProtocol, secondaryEngineProtocol, splitDualResources, engineProfiles,
     threatRadarEnabled, flipped, sidebarCollapsed, sidebarWidth, wideThreeCol, gameReviewProfile, clockPresetId,
-    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, autoDownloadUpdate,
+    cloudBookEnabled, cloudBookEndpoint, playUseOpeningBook, playFullStrengthMoveTimeMs, autoDownloadUpdate,
     startupAnalysisMode, lastAnalysisEnabled,
   ]);
 

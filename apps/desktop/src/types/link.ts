@@ -352,6 +352,15 @@ export type LinkEventDto =
       geometry: BoardGeometryDto | null;
     };
 
+export interface LinkGameOverSummary {
+  result: string;
+  reason: string;
+  ply: number;
+  ourMoves: number;
+  mode: LinkMode;
+  ourSide: 'red' | 'black' | null;
+}
+
 export interface LinkUiState {
   active: boolean;
   sessionState: SessionState;
@@ -367,6 +376,8 @@ export interface LinkUiState {
   targetWindowId?: number | null;
   epoch: number;
   ply: number;
+  autoPlayMovesThisGame?: number;
+  lastGameOver?: LinkGameOverSummary | null;
   lastFen: string | null;
   lastOrientation: Orientation | null;
   orientationMode: OrientationMode;

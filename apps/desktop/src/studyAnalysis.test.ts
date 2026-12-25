@@ -41,6 +41,8 @@ describe('resolveStudyLiveSearch', () => {
   });
 
   it('uses budgeted search by default during Link Observe (standard strength)', () => {
+    expect(SYNC_STUDY_STANDARD_MOVETIME_MS).toBe(2200);
+    expect(SYNC_STUDY_STANDARD_DEPTH).toBe(20);
     expect(
       resolveStudyLiveSearch({
         depthCeiling: null,

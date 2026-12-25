@@ -287,23 +287,23 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
   };
 
   const styleOptions: { id: StylePreset; label: string; hint: string }[] = [
-    { id: 'fast', label: '偏快', hint: '单步上限 3.5s · 适合快棋抢时间' },
-    { id: 'balanced', label: '适中', hint: '单步上限 7.5s · 速度与棋力均衡' },
-    { id: 'calm', label: '偏慢', hint: '单步上限 14s · 思考更深、棋力更强' },
+    { id: 'fast', label: '快棋', hint: '单步上限 3.5s · 适合快棋抢时间' },
+    { id: 'balanced', label: '均衡', hint: '单步上限 7.5s · 速度与棋力均衡（推荐）' },
+    { id: 'calm', label: '全力', hint: '单步上限 14s · 思考更深、棋力最强（慢棋推荐）' },
   ];
   const activeStyleHint =
     styleOptions.find((opt) => opt.id === config.style)?.hint ?? styleOptions[1].hint;
 
-  const strengthOptions: Array<{ id: SyncStudyStrength; label: string }> = [
-    { id: 'fast', label: '快速' },
-    { id: 'standard', label: '标准' },
-    { id: 'deep', label: '深度' },
+  const strengthOptions: Array<{ id: SyncStudyStrength; label: string; title: string }> = [
+    { id: 'fast', label: '快速', title: '1路推荐 · 上限 0.6s / 14层，最省电' },
+    { id: 'standard', label: '标准', title: '2路推荐 · 上限 2.2s / 20层，兼顾深度与唯一招对比（推荐）' },
+    { id: 'deep', label: '深度', title: '最多 3路 · 持续深算直到盘面变化' },
   ];
 
   const activeStyleLabel =
-    styleOptions.find((opt) => opt.id === config.style)?.label ?? '适中';
+    styleOptions.find((opt) => opt.id === config.style)?.label ?? '均衡';
   const collapsedSummary = [
-    showAutoPlayStyle ? `走子${activeStyleLabel}` : null,
+    showAutoPlayStyle ? `节奏·${activeStyleLabel}` : null,
     config.syncBoard ? '同步主棋盘' : null,
     showAutoPlayStyle && effectiveAutoMiniOnAutoPlay ? '自动走切迷你窗' : null,
   ]
@@ -337,10 +337,10 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
         <div className="space-y-1">
           <div className="flex items-center justify-between gap-2">
             <span className="xq-text-secondary inline-flex items-center gap-1 shrink-0">
-              <span>走子速度</span>
+              <span>思考节奏</span>
               <FieldHint
                 align="left"
-                text="同时决定引擎单步思考时间上限：偏快 ≤3.5s、适中 ≤7.5s、偏慢 ≤14s。"
+                text="同时决定引擎单步思考时间上限：快棋 ≤3.5s、均衡 ≤7.5s、全力 ≤14s（思考更深、棋力更强）。"
               />
             </span>
             <div className="grid grid-cols-3 gap-1 w-40">
@@ -405,6 +405,7 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
                 <button
                   key={opt.id}
                   type="button"
+                  title={opt.title}
                   onClick={() => onChangeSyncStudyStrength(opt.id)}
                   className={`px-2 py-0.5 rounded border text-[0.7rem] text-center cursor-pointer ${
                     syncStudyStrength === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'

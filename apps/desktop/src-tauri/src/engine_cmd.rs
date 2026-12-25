@@ -899,6 +899,9 @@ fn build_inprocess_limits(
     let mut limits = xiangqix_engine::SearchLimits::default();
     if thinktype == 1 {
         limits.depth = Some(thinkdepth);
+        // Always enforce a wall-clock safety ceiling on depth-bounded searches so
+        // complex middlegames can never block the in-process engine indefinitely.
+        limits.movetime_ms = Some(thinktime.saturating_mul(1000));
     } else if thinktype == 0 {
         limits.movetime_ms = Some(movetime);
     } else if thinktype == 3 {
