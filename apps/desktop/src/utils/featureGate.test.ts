@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { CloudAccountStatus } from '../cloudBridge';
 import {
-  canCustomizeBattlePoster,
+  canUseAiCoach,
+  canUseCameraLink,
+  type CloudAccountStatus,
+} from '../cloudBridge';
+import {
   canUseCompareMode,
-  FREE_DAILY_AI_COACH_BYOK_LIMIT,
   FREE_DAILY_AI_COACH_CLOUD_LIMIT,
-  FREE_DAILY_GAME_REVIEW_LIMIT,
   FREE_DAILY_VISION_FALLBACK_LIMIT,
   getAiCoachQuota,
   getCloudBookAccess,
@@ -13,9 +14,9 @@ import {
   getLocalDayKey,
   getMaxMultiPv,
   getVisionQuota,
-  GUEST_DAILY_GAME_REVIEW_LIMIT,
   GUEST_DAILY_VISION_LIMIT,
   isProAccount,
+  PRO_DAILY_AI_COACH_CLOUD_FALLBACK_LIMIT,
 } from './featureGate';
 
 function makeStatus(
@@ -24,6 +25,9 @@ function makeStatus(
   overrides?: Partial<{
     visionDaily: number;
     cloudBookChannel: string;
+    aiCoach: boolean;
+    aiCoachDaily: number;
+    linkAutoPlay: boolean;
   }>,
 ): CloudAccountStatus {
   return {
@@ -39,12 +43,17 @@ function makeStatus(
           planName: planCode === 'free' ? '免费版' : '象棋X Pro',
           expiresAt: null,
           features: {
-            maxSyncedGames: planCode === 'free' ? 100 : 5000,
-            maxDevices: planCode === 'free' ? 2 : 5,
+            maxSyncedGames: planCode === 'free' ? 200 : 5000,
+            maxDevices: planCode === 'free' ? 3 : 5,
             syncReview: planCode !== 'free',
-            cloudBookChannel: overrides?.cloudBookChannel ?? (planCode === 'free' ? 'free' : 'pro'),
-            visionDaily: overrides?.visionDaily ?? (planCode === 'free' ? 10 : 100),
+            cloudBookChannel: overrides?.cloudBookChannel ?? (planCode === 'free' ? 'base' : 'pro'),
+            visionDaily: overrides?.visionDaily ?? (planCode === 'free' ? 5 : 100),
             snapshotDays: planCode === 'free' ? 0 : 30,
+            aiCoach: overrides?.aiCoach ?? true,
+            aiCoachDaily:
+              overrides?.aiCoachDaily ??
+              (planCode === 'free' ? 3 : planCode === 'member_yearly' ? 30 : 15),
+            linkAutoPlay: overrides?.linkAutoPlay ?? planCode === 'member_yearly',
           },
           usage: {
             syncedGames: 0,
@@ -64,41 +73,41 @@ function makeStatus(
 }
 
 describe('featureGate', () => {
-  it('identifies Pro accounts accurately', () => {
+  it('identifies Pro accounts accurately and never treats free+aiCoach as Pro', () => {
     expect(isProAccount(null)).toBe(false);
     expect(isProAccount(makeStatus(false, 'member'))).toBe(false);
-    expect(isProAccount(makeStatus(true, 'free'))).toBe(false);
-    expect(isProAccount(makeStatus(true, 'member'))).toBe(true);
-    expect(isProAccount(makeStatus(true, 'member_yearly'))).toBe(true);
+    const freeWithCoach = makeStatus(true, 'free', { aiCoach: true, aiCoachDaily: 3 });
+    expect(isProAccount(freeWithCoach)).toBe(false);
+    expect(canUseAiCoach(freeWithCoach)).toBe(true);
+    expect(canUseCameraLink(freeWithCoach)).toBe(false);
+
+    const member = makeStatus(true, 'member');
+    expect(isProAccount(member)).toBe(true);
+    expect(canUseCameraLink(member)).toBe(true);
+
+    const yearly = makeStatus(true, 'member_yearly');
+    expect(isProAccount(yearly)).toBe(true);
+    expect(canUseCameraLink(yearly)).toBe(true);
   });
 
-  it('enforces game review daily quotas for guest, free, and Pro', () => {
-    const guest0 = getGameReviewQuota(null, 0);
-    expect(guest0.allowed).toBe(true);
-    expect(guest0.limit).toBe(GUEST_DAILY_GAME_REVIEW_LIMIT);
-    expect(guest0.remaining).toBe(1);
+  it('keeps desktop local game review unlimited for guest, free, and Pro', () => {
+    const guest = getGameReviewQuota(null, 50);
+    expect(guest.allowed).toBe(true);
+    expect(guest.limit).toBeNull();
+    expect(guest.tier).toBe('guest');
 
-    const guest1 = getGameReviewQuota(null, 1);
-    expect(guest1.allowed).toBe(false);
-    expect(guest1.remaining).toBe(0);
-    expect(guest1.reason).toContain('游客');
+    const free = getGameReviewQuota(makeStatus(true, 'free'), 50);
+    expect(free.allowed).toBe(true);
+    expect(free.limit).toBeNull();
+    expect(free.tier).toBe('free');
 
-    const free2 = getGameReviewQuota(makeStatus(true, 'free'), 2);
-    expect(free2.allowed).toBe(true);
-    expect(free2.limit).toBe(FREE_DAILY_GAME_REVIEW_LIMIT);
-    expect(free2.remaining).toBe(1);
-
-    const free3 = getGameReviewQuota(makeStatus(true, 'free'), 3);
-    expect(free3.allowed).toBe(false);
-    expect(free3.reason).toContain('Pro');
-
-    const pro99 = getGameReviewQuota(makeStatus(true, 'member'), 99);
-    expect(pro99.allowed).toBe(true);
-    expect(pro99.limit).toBeNull();
-    expect(pro99.remaining).toBeNull();
+    const pro = getGameReviewQuota(makeStatus(true, 'member'), 99);
+    expect(pro.allowed).toBe(true);
+    expect(pro.limit).toBeNull();
+    expect(pro.tier).toBe('pro');
   });
 
-  it('enforces vision recognition daily quotas from entitlements', () => {
+  it('enforces vision recognition daily quotas from entitlements (cloud API)', () => {
     const guest1 = getVisionQuota(null, 1);
     expect(guest1.allowed).toBe(true);
     expect(guest1.limit).toBe(GUEST_DAILY_VISION_LIMIT);
@@ -123,7 +132,7 @@ describe('featureGate', () => {
     expect(proUnlimited.limit).toBeNull();
   });
 
-  it('gates cloud opening book, compare mode, and Multi-PV 3', () => {
+  it('opens MultiPV 3 to everyone while keeping cloud opening book & dual-engine gated', () => {
     expect(getCloudBookAccess(null).allowed).toBe(false);
     expect(getCloudBookAccess(null).channel).toBe('locked');
     expect(getCloudBookAccess(makeStatus(true, 'free')).channel).toBe('free');
@@ -133,46 +142,50 @@ describe('featureGate', () => {
     expect(canUseCompareMode(makeStatus(true, 'free'))).toBe(false);
     expect(canUseCompareMode(makeStatus(true, 'member'))).toBe(true);
 
-    expect(getMaxMultiPv(null)).toBe(2);
-    expect(getMaxMultiPv(makeStatus(true, 'free'))).toBe(2);
+    expect(getMaxMultiPv(null)).toBe(3);
+    expect(getMaxMultiPv(makeStatus(true, 'free'))).toBe(3);
     expect(getMaxMultiPv(makeStatus(true, 'member'))).toBe(3);
   });
 
-  it('enforces AI coach dual-tier trial quotas (BYOK 10/day, cloud 3/day) for guest, free, and Pro', () => {
+  it('allows unlimited BYOK AI coach for signed-in users and enforces cloud daily quota', () => {
     const guest = getAiCoachQuota(null, 0, 'byok');
     expect(guest.allowed).toBe(false);
     expect(guest.tier).toBe('guest');
     expect(guest.reason).toContain('登录');
 
-    const byok9 = getAiCoachQuota(makeStatus(true, 'free'), 9, 'byok');
-    expect(byok9.allowed).toBe(true);
-    expect(byok9.limit).toBe(FREE_DAILY_AI_COACH_BYOK_LIMIT);
-    expect(byok9.remaining).toBe(1);
+    const freeStatus = makeStatus(true, 'free', { aiCoach: true, aiCoachDaily: 3 });
 
-    const byok10 = getAiCoachQuota(makeStatus(true, 'free'), 10, 'byok');
-    expect(byok10.allowed).toBe(false);
-    expect(byok10.remaining).toBe(0);
-    expect(byok10.reason).toContain('Pro');
+    // BYOK is unlimited for free signed-in accounts
+    const freeByok = getAiCoachQuota(freeStatus, 999, 'byok');
+    expect(freeByok.allowed).toBe(true);
+    expect(freeByok.limit).toBeNull();
+    expect(freeByok.tier).toBe('free');
 
-    const cloud2 = getAiCoachQuota(makeStatus(true, 'free'), 2, 'cloud');
+    // Cloud coach strictly respects aiCoachDaily even when aiCoach === true
+    const cloud2 = getAiCoachQuota(freeStatus, 2, 'cloud');
     expect(cloud2.allowed).toBe(true);
     expect(cloud2.limit).toBe(FREE_DAILY_AI_COACH_CLOUD_LIMIT);
     expect(cloud2.remaining).toBe(1);
+    expect(cloud2.tier).toBe('free');
 
-    const cloud3 = getAiCoachQuota(makeStatus(true, 'free'), 3, 'cloud');
+    const cloud3 = getAiCoachQuota(freeStatus, 3, 'cloud');
     expect(cloud3.allowed).toBe(false);
     expect(cloud3.remaining).toBe(0);
+    expect(cloud3.tier).toBe('free');
+    expect(cloud3.reason).toContain('Pro');
 
-    const pro = getAiCoachQuota(makeStatus(true, 'member'), 50, 'byok');
-    expect(pro.allowed).toBe(true);
-    expect(pro.limit).toBeNull();
-    expect(pro.tier).toBe('pro');
-  });
+    // Pro member cloud quota uses configured value (15/30) with fallback 15
+    const proMember = makeStatus(true, 'member', { aiCoach: true, aiCoachDaily: 15 });
+    expect(getAiCoachQuota(proMember, 14, 'cloud').allowed).toBe(true);
+    expect(getAiCoachQuota(proMember, 15, 'cloud').allowed).toBe(false);
+    expect(getAiCoachQuota(proMember, 15, 'cloud').limit).toBe(15);
 
-  it('gates custom battle poster watermark and signature to Pro accounts', () => {
-    expect(canCustomizeBattlePoster(null)).toBe(false);
-    expect(canCustomizeBattlePoster(makeStatus(true, 'free'))).toBe(false);
-    expect(canCustomizeBattlePoster(makeStatus(true, 'member'))).toBe(true);
+    const proFallback = makeStatus(true, 'member', { aiCoach: true, aiCoachDaily: 0 });
+    expect(getAiCoachQuota(proFallback, 10, 'cloud').limit).toBe(PRO_DAILY_AI_COACH_CLOUD_FALLBACK_LIMIT);
+
+    const yearly = makeStatus(true, 'member_yearly', { aiCoach: true, aiCoachDaily: 30 });
+    expect(getAiCoachQuota(yearly, 29, 'cloud').allowed).toBe(true);
+    expect(getAiCoachQuota(yearly, 30, 'cloud').allowed).toBe(false);
   });
 
   it('formats local day key deterministically', () => {

@@ -418,8 +418,8 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
                 const snapYearly = yearlyPlan?.snapshotDays ?? snapPro;
                 const visionPro = proPlan?.visionDaily ?? 100;
                 const visionYearly = yearlyPlan?.visionDaily ?? visionPro;
-                const aiProDaily = proPlan?.aiCoachDaily ?? 50;
-                const aiYearlyDaily = yearlyPlan?.aiCoachDaily ?? 150;
+                const aiProDaily = proPlan?.aiCoachDaily ?? 15;
+                const aiYearlyDaily = yearlyPlan?.aiCoachDaily ?? 30;
 
                 const proAutoPlay = Boolean(proPlan?.linkAutoPlay);
                 const yearlyAutoPlay = yearlyPlan ? Boolean(yearlyPlan.linkAutoPlay) : true;
@@ -447,14 +447,14 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
                 const aiSummaryParts: string[] = [];
                 if (Math.max(aiProDaily, aiYearlyDaily) > 0) {
                   aiSummaryParts.push(
-                    `桌面端 AI 教练深度讲棋（每日 ${formatRange(aiProDaily, aiYearlyDaily)} 次）`,
+                    `官方云端免配置 AI 教练（每日 ${formatRange(aiProDaily, aiYearlyDaily)} 次，自配 Key / 本地模型登录免费不限次）`,
                   );
                 }
-                aiSummaryParts.push('双引擎对照 · 3 变多变例 · 整局复盘不限次');
+                aiSummaryParts.push('双引擎对照 · 摄像头俯拍观棋 · 手机/小程序免积分');
                 if (hasSyncReview) aiSummaryParts.push('复盘报告双端同步');
                 if (hasProBook) aiSummaryParts.push('Pro 专业谱库');
                 if (Math.max(visionPro, visionYearly) > 0) {
-                  aiSummaryParts.push(`每日 ${formatRange(visionPro, visionYearly)} 次 AI 识谱`);
+                  aiSummaryParts.push(`每日 ${formatRange(visionPro, visionYearly)} 次移动端 AI 拍照识谱`);
                 }
 
                 return (

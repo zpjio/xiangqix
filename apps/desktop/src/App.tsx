@@ -39,6 +39,7 @@ import {
   canUseCameraLink,
   canUseLiveBroadcast,
   cloudMessagesUnreadCount,
+  isProAccount,
   type CloudAccountStatus,
 } from './cloudBridge';
 import {
@@ -718,7 +719,7 @@ export default function App() {
   const cloudCanLinkAutoPlay = Boolean(
     cloud.status?.signedIn && cloud.status?.entitlements?.features?.linkAutoPlay === true,
   );
-  const cloudIsPro = canUseAiCoach(cloud.status) || cloudCanLinkCamera || cloudCanLinkAutoPlay;
+  const cloudIsPro = isProAccount(cloud.status);
   const cloudCanUseAiCoach = canUseAiCoach(cloud.status);
   const cloudCanUseLiveBroadcast = canUseLiveBroadcast(cloud.status);
 

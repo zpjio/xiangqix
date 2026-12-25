@@ -1,4 +1,6 @@
-import type { CloudAccountStatus } from '../cloudBridge';
+import { isProAccount, type CloudAccountStatus } from '../cloudBridge';
+
+export { isProAccount };
 
 export type DailyQuotaFeature =
   | 'gameReview'
@@ -27,20 +29,12 @@ export interface CloudBookAccess {
 
 const DAILY_USAGE_STORAGE_KEY = 'xq_daily_feature_usage_v1';
 
-export const GUEST_DAILY_GAME_REVIEW_LIMIT = 1;
-export const FREE_DAILY_GAME_REVIEW_LIMIT = 3;
 export const GUEST_DAILY_VISION_LIMIT = 2;
 export const FREE_DAILY_VISION_FALLBACK_LIMIT = 5;
 export const FREE_DAILY_AI_COACH_CLOUD_LIMIT = 3;
-export const FREE_DAILY_AI_COACH_BYOK_LIMIT = 10;
+export const PRO_DAILY_AI_COACH_CLOUD_FALLBACK_LIMIT = 15;
 /** Backward-compatible alias for cloud hosted AI coach trial limit. */
 export const FREE_DAILY_AI_COACH_TRIAL_LIMIT = FREE_DAILY_AI_COACH_CLOUD_LIMIT;
-
-export function isProAccount(status: CloudAccountStatus | null | undefined): boolean {
-  if (!status?.signedIn) return false;
-  const planCode = status.entitlements?.planCode;
-  return Boolean(planCode && planCode !== 'free');
-}
 
 export function getLocalDayKey(now: Date = new Date()): string {
   const y = now.getFullYear();
@@ -107,42 +101,18 @@ export function getGameReviewQuota(
   usedToday: number = getDailyUsageCount('gameReview'),
 ): DailyFeatureQuotaResult {
   const used = Math.max(0, Math.floor(usedToday));
-  if (isProAccount(status)) {
-    return {
-      allowed: true,
-      usedToday: used,
-      limit: null,
-      remaining: null,
-      tier: 'pro',
-    };
-  }
-  if (status?.signedIn) {
-    const limit = FREE_DAILY_GAME_REVIEW_LIMIT;
-    const remaining = Math.max(0, limit - used);
-    return {
-      allowed: used < limit,
-      usedToday: used,
-      limit,
-      remaining,
-      tier: 'free',
-      reason:
-        used >= limit
-          ? `今日免费整局复盘次数（${limit} 局）已用完，升级 Pro 会员可不限次复盘`
-          : undefined,
-    };
-  }
-  const limit = GUEST_DAILY_GAME_REVIEW_LIMIT;
-  const remaining = Math.max(0, limit - used);
+  const tier: DailyFeatureQuotaResult['tier'] = isProAccount(status)
+    ? 'pro'
+    : status?.signedIn
+      ? 'free'
+      : 'guest';
+  // Desktop whole-game review runs 100% on local engine CPU — unlimited & free for everyone.
   return {
-    allowed: used < limit,
+    allowed: true,
     usedToday: used,
-    limit,
-    remaining,
-    tier: 'guest',
-    reason:
-      used >= limit
-        ? `游客每日可免费体验 ${limit} 局整局复盘，登录后每日可享 ${FREE_DAILY_GAME_REVIEW_LIMIT} 局（Pro 会员不限次）`
-        : undefined,
+    limit: null,
+    remaining: null,
+    tier,
   };
 }
 
@@ -238,8 +208,8 @@ export function canUseCompareMode(status: CloudAccountStatus | null | undefined)
   return isProAccount(status);
 }
 
-export function getMaxMultiPv(status: CloudAccountStatus | null | undefined): 2 | 3 {
-  return isProAccount(status) ? 3 : 2;
+export function getMaxMultiPv(_status: CloudAccountStatus | null | undefined): 3 {
+  return 3;
 }
 
 export function getAiCoachQuota(
@@ -250,46 +220,46 @@ export function getAiCoachQuota(
   const featureKey: DailyQuotaFeature = channel === 'cloud' ? 'aiCoachCloud' : 'aiCoachByok';
   const rawUsed = usedToday ?? getDailyUsageCount(featureKey);
   const used = Math.max(0, Math.floor(rawUsed));
-  if (isProAccount(status) || status?.entitlements?.features?.aiCoach === true) {
+  if (!status?.signedIn) {
+    return {
+      allowed: false,
+      usedToday: used,
+      limit: 0,
+      remaining: 0,
+      tier: 'guest',
+      reason: `登录账号即可免费不限次使用自配 Key / 本地模型，并享每日 ${FREE_DAILY_AI_COACH_CLOUD_LIMIT} 次官方云端 AI 教练体验`,
+    };
+  }
+  const tier: 'free' | 'pro' = isProAccount(status) ? 'pro' : 'free';
+  if (channel === 'byok') {
+    // BYOK / local Ollama incurs zero server cost — unlimited for all signed-in users.
     return {
       allowed: true,
       usedToday: used,
       limit: null,
       remaining: null,
-      tier: 'pro',
+      tier,
     };
   }
-  if (status?.signedIn) {
-    const limit =
-      channel === 'cloud'
-        ? FREE_DAILY_AI_COACH_CLOUD_LIMIT
-        : FREE_DAILY_AI_COACH_BYOK_LIMIT;
-    const remaining = Math.max(0, limit - used);
-    const channelLabel = channel === 'cloud' ? '官方云端 AI 教练' : '自配 Key / 本地模型 AI 教练';
-    return {
-      allowed: used < limit,
-      usedToday: used,
-      limit,
-      remaining,
-      tier: 'free',
-      reason:
-        used >= limit
-          ? `今日${channelLabel}免费体验次数（${limit} 次）已用完，升级 Pro 会员解锁不限次讲棋与整盘复盘`
-          : undefined,
-    };
-  }
+  const configured = status.entitlements?.features?.aiCoachDaily;
+  const limit =
+    typeof configured === 'number' && configured > 0
+      ? configured
+      : tier === 'pro'
+        ? PRO_DAILY_AI_COACH_CLOUD_FALLBACK_LIMIT
+        : FREE_DAILY_AI_COACH_CLOUD_LIMIT;
+  const remaining = Math.max(0, limit - used);
   return {
-    allowed: false,
+    allowed: used < limit,
     usedToday: used,
-    limit: 0,
-    remaining: 0,
-    tier: 'guest',
-    reason: `登录账号即可每日免费体验 ${FREE_DAILY_AI_COACH_BYOK_LIMIT} 次自配 Key / 本地模型讲棋（官方云端 ${FREE_DAILY_AI_COACH_CLOUD_LIMIT} 次，Pro 会员不限次）`,
+    limit,
+    remaining,
+    tier,
+    reason:
+      used >= limit
+        ? tier === 'pro'
+          ? `今日官方云端 AI 教练额度（${limit} 次）已用完，超额可消耗算力点或切换自配 Key / 本地模型`
+          : `今日官方云端 AI 教练免费额度（${limit} 次）已用完，可升级 Pro、使用算力点，或切换自配 Key / 本地模型免费不限次`
+        : undefined,
   };
-}
-
-export function canCustomizeBattlePoster(
-  status: CloudAccountStatus | null | undefined,
-): boolean {
-  return isProAccount(status);
 }

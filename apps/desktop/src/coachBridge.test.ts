@@ -293,12 +293,14 @@ describe('membership entitlement gating for AI coach and live broadcast', () => 
     lastError: null,
   });
 
-  it('blocks signed-out and free accounts from both AI coach and live broadcast', () => {
+  it('blocks signed-out accounts from AI coach and live broadcast, allows signed-in free AI coach entry only', () => {
     expect(canUseAiCoach(null)).toBe(false);
     expect(canUseLiveBroadcast(null)).toBe(false);
     expect(canUseAiCoach(makeStatus(false, 'pro_yearly', { linkAutoPlay: true }))).toBe(false);
     expect(canUseLiveBroadcast(makeStatus(false, 'pro_yearly', { linkAutoPlay: true }))).toBe(false);
-    expect(canUseAiCoach(makeStatus(true, 'free'))).toBe(false);
+    // Signed-in free accounts can access AI Coach (BYOK unlimited + Cloud daily quota),
+    // but remain blocked from live broadcast.
+    expect(canUseAiCoach(makeStatus(true, 'free'))).toBe(true);
     expect(canUseLiveBroadcast(makeStatus(true, 'free'))).toBe(false);
   });
 

@@ -1091,6 +1091,7 @@ fn set_last_error(cloud_state: &CloudSyncState, msg: Option<String>) {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct EntitlementSnapshot {
     pub signed_in: bool,
+    pub is_pro: bool,
     pub link_auto_play: bool,
     pub ai_coach: bool,
     #[allow(dead_code)] // 从 lease 透传，前端暂未消费
@@ -1116,7 +1117,7 @@ pub fn peek_entitlement_snapshot(
         return EntitlementSnapshot::default();
     }
     let now_sec = crate::entitlement_guard::now_unix_sec();
-    let (link_auto_play, ai_coach, ai_coach_daily, live_broadcast) = cloud_state
+    let (is_pro, link_auto_play, ai_coach, ai_coach_daily, live_broadcast) = cloud_state
         .runtime
         .lock()
         .ok()
@@ -1124,15 +1125,17 @@ pub fn peek_entitlement_snapshot(
             if crate::entitlement_guard::has_embedded_pubkey() {
                 match rt.verified_lease.as_ref() {
                     Some(lease) if lease.exp > now_sec => (
+                        !lease.plan_code.is_empty() && lease.plan_code != "free",
                         lease.link_auto_play,
                         lease.ai_coach,
                         lease.ai_coach_daily,
                         lease.live_broadcast,
                     ),
-                    _ => (false, false, 0, false),
+                    _ => (false, false, false, 0, false),
                 }
             } else if let Some(lease) = rt.verified_lease.as_ref().filter(|l| l.exp > now_sec) {
                 (
+                    !lease.plan_code.is_empty() && lease.plan_code != "free",
                     lease.link_auto_play,
                     lease.ai_coach,
                     lease.ai_coach_daily,
@@ -1144,15 +1147,16 @@ pub fn peek_entitlement_snapshot(
                 let ai = ent.features.ai_coach || paid;
                 let ai_daily = ent.features.ai_coach_daily;
                 let live = ent.features.live_broadcast || lap;
-                (lap, ai, ai_daily, live)
+                (paid, lap, ai, ai_daily, live)
             } else {
-                (false, false, 0, false)
+                (false, false, false, 0, false)
             }
         })
-        .unwrap_or((false, false, 0, false));
+        .unwrap_or((false, false, false, 0, false));
 
     EntitlementSnapshot {
         signed_in,
+        is_pro,
         link_auto_play,
         ai_coach,
         ai_coach_daily,
@@ -2909,6 +2913,8 @@ pub struct CloudCoachQuotaDto {
     pub daily_limit: u32,
     pub used_today: u32,
     pub remaining_today: u32,
+    #[serde(default)]
+    pub credits_balance: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2922,6 +2928,10 @@ pub struct CloudCoachReplyDto {
     pub message: Option<String>,
     pub used_today: Option<u32>,
     pub daily_limit: Option<u32>,
+    #[serde(default)]
+    pub used_credit: Option<bool>,
+    #[serde(default)]
+    pub credits_balance: Option<i64>,
 }
 
 pub fn cloud_coach_quota_blocking(

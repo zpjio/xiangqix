@@ -93,22 +93,32 @@ export interface CloudAccountStatus {
   lastError: string | null;
 }
 
-/** Whether the signed-in account has Pro membership entitlement for AI Coach commentary. */
+/** Whether the signed-in account holds a paid Pro membership plan (`planCode !== 'free'`). */
+export function isProAccount(status: CloudAccountStatus | null | undefined): boolean {
+  if (!status?.signedIn) return false;
+  const planCode = status.entitlements?.planCode;
+  return Boolean(planCode && planCode !== 'free');
+}
+
+/**
+ * Whether the signed-in account can access the AI Coach entry point
+ * (BYOK / local Ollama is unlimited for signed-in users; official cloud coach follows daily quota + credits).
+ * NOTE: This does NOT imply Pro membership — use `isProAccount(status)` for Pro gates.
+ */
 export function canUseAiCoach(status: CloudAccountStatus | null | undefined): boolean {
   if (!status?.signedIn) return false;
   const ent = status.entitlements;
-  if (!ent) return false;
+  if (!ent) return true;
   if (typeof ent.features?.aiCoach === 'boolean') {
     return ent.features.aiCoach;
   }
-  return Boolean(ent.planCode && ent.planCode !== 'free');
+  return true;
 }
 
 /** Whether the signed-in account has Pro membership (monthly+) for camera board observation. */
 export function canUseCameraLink(status: CloudAccountStatus | null | undefined): boolean {
   if (!status?.signedIn) return false;
-  if (canUseAiCoach(status)) return true;
-  return status.entitlements?.features?.linkAutoPlay === true;
+  return isProAccount(status) || status.entitlements?.features?.linkAutoPlay === true;
 }
 
 /** Whether the signed-in account has Annual / Lifetime entitlement for live digital-human broadcast. */

@@ -384,7 +384,7 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
             {!canUseAiCoach ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-gold)]/15 text-[var(--xq-accent-gold)]">
                 <Crown className="w-3 h-3" />
-                <span>Pro 会员</span>
+                <span>需登录</span>
               </span>
             ) : configured ? (
               <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)]">
@@ -403,6 +403,9 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
           {isCloudPreset && cloudQuota && cloudQuota.dailyLimit > 0 && (
             <span className="px-1.5 py-0.2 rounded text-[11px] font-medium bg-[var(--xq-accent-jade)]/15 text-[var(--xq-accent-jade)] shrink-0">
               今日剩余 {cloudQuota.remainingToday}/{cloudQuota.dailyLimit} 次
+              {cloudQuota.creditsBalance && cloudQuota.creditsBalance > 0
+                ? ` · 算力点 ${cloudQuota.creditsBalance}`
+                : ''}
             </span>
           )}
         </div>
@@ -410,14 +413,14 @@ export const AiCoachSettingsSection: React.FC<AiCoachSettingsSectionProps> = ({
         {!canUseAiCoach && (
           <div className="px-2.5 py-2 rounded-md border border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/10 flex items-center justify-between gap-2 flex-wrap text-xs">
             <span className="xq-text-secondary">
-              AI 教练讲棋为 <strong className="xq-text-primary">Pro 会员</strong> 专属功能
+              登录账号后可配置 <strong className="xq-text-primary">自配 Key / 本地模型（免费不限次）</strong> 或使用官方云端免配置 AI 教练
             </span>
             <button
               type="button"
               onClick={() => onOpenMembership?.()}
               className="px-2.5 py-1 rounded-md xq-btn-primary text-[11px] font-medium cursor-pointer shrink-0"
             >
-              {cloudSignedIn ? '升级 Pro 会员' : '登录 / 升级会员'}
+              立即登录
             </button>
           </div>
         )}

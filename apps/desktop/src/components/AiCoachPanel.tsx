@@ -37,11 +37,7 @@ import {
   type MoveComparisonInput,
 } from '../coachBridge';
 import type { LiveCoachBroadcastState } from '../hooks/useLiveCoachBroadcast';
-import {
-  FREE_DAILY_AI_COACH_TRIAL_LIMIT,
-  getDailyUsageCount,
-  recordDailyUsage,
-} from '../utils/featureGate';
+import { FREE_DAILY_AI_COACH_CLOUD_LIMIT } from '../utils/featureGate';
 import { ThemeSelect } from './ThemeSelect';
 
 export interface CoachPendingAction {
@@ -202,10 +198,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
   const [commentaryFromCache, setCommentaryFromCache] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [trialUsedToday, setTrialUsedToday] = useState<number>(() => getDailyUsageCount('aiCoach'));
-  const isTrialUser = !canUseAiCoach && cloudSignedIn;
-  const trialRemaining = Math.max(0, FREE_DAILY_AI_COACH_TRIAL_LIMIT - trialUsedToday);
-  const hasCoachAccess = canUseAiCoach || (isTrialUser && trialRemaining > 0);
+  const hasCoachAccess = Boolean(cloudSignedIn || canUseAiCoach);
 
   const activeRequestIdRef = useRef<string | null>(null);
   const providerSigRef = useRef<string>('');
@@ -422,9 +415,6 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
         setCommentaryPly(currentPly);
         setCommentaryQuestion(effectiveQuestion || null);
         setCommentaryFromCache(false);
-        if (isTrialUser) {
-          setTrialUsedToday(recordDailyUsage('aiCoach'));
-        }
         if (usingCloud) {
           refreshCloudQuota();
         }
@@ -466,7 +456,6 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       openingNameZh,
       putCache,
       hasCoachAccess,
-      isTrialUser,
       usingCloud,
       refreshCloudQuota,
       onOpenMembership,
@@ -517,9 +506,6 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
       setCommentaryMeta(
         `整盘复盘 · ${resp.evidence.totalPlies} 手 · ${resp.evidence.turningPoints.length} 个转折点 · ${resp.model} · ${secs}s`,
       );
-      if (isTrialUser) {
-        setTrialUsedToday(recordDailyUsage('aiCoach'));
-      }
       if (usingCloud) {
         refreshCloudQuota();
       }
@@ -554,7 +540,6 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
     question,
     style,
     hasCoachAccess,
-    isTrialUser,
     usingCloud,
     refreshCloudQuota,
     onOpenMembership,
@@ -691,13 +676,17 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
                 : config
                   ? getCoachProviderPreset(config.provider)?.label || '自定义模型'
                   : '配置模型';
+              const creditsSuffix =
+                usingCloud && cloudQuota?.creditsBalance && cloudQuota.creditsBalance > 0
+                  ? ` · 算力点 ${cloudQuota.creditsBalance}`
+                  : '';
               const quotaSuffix =
                 usingCloud && cloudQuota && cloudQuota.dailyLimit > 0
-                  ? ` · 今日 ${cloudQuota.remainingToday}/${cloudQuota.dailyLimit}`
+                  ? ` · 今日 ${cloudQuota.remainingToday}/${cloudQuota.dailyLimit}${creditsSuffix}`
                   : '';
               const settingsTitle = usingCloud
                 ? cloudQuota && cloudQuota.dailyLimit > 0
-                  ? `象棋X 云端 AI 教练（今日剩余 ${cloudQuota.remainingToday}/${cloudQuota.dailyLimit} 次 · 点击切换或配置本地模型）`
+                  ? `象棋X 云端 AI 教练（今日剩余 ${cloudQuota.remainingToday}/${cloudQuota.dailyLimit} 次${creditsSuffix} · 点击切换或配置本地模型）`
                   : '象棋X 云端 AI 教练（点击切换或配置本地模型）'
                 : configured && config?.model
                   ? `${providerLabel} · ${config.model}（点击配置 AI 模型与直播推流）`
@@ -892,26 +881,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
           </div>
         )}
 
-        {isTrialUser && trialRemaining > 0 && (
-          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/30 bg-[var(--xq-accent-gold)]/8 flex items-center justify-between gap-2 text-[11px]">
-            <span className="xq-text-secondary">
-              免费体验 · 今日剩余{' '}
-              <strong className="xq-text-primary font-mono-tabular">
-                {trialRemaining}/{FREE_DAILY_AI_COACH_TRIAL_LIMIT}
-              </strong>{' '}
-              次
-            </span>
-            <button
-              type="button"
-              onClick={() => onOpenMembership?.()}
-              className="text-[var(--xq-accent-gold)] hover:underline font-medium cursor-pointer shrink-0"
-            >
-              升级 Pro 不限次
-            </button>
-          </div>
-        )}
-
-        {/* 状态 0：游客或今日免费体验次数已用完 -> 引导登录 / 升级 */}
+        {/* 状态 0：未登录 -> 引导登录 */}
         {!hasCoachAccess ? (
           <div className="p-4 rounded-xl border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-bg-canvas)] space-y-3">
             <div className="flex items-start gap-2.5">
@@ -920,12 +890,10 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               </div>
               <div className="space-y-0.5">
                 <div className="text-[13px] font-semibold xq-text-primary">
-                  {cloudSignedIn ? '今日免费体验已用完' : 'AI 教练讲棋 · 登录免费体验'}
+                  AI 教练讲棋 · 登录免费使用
                 </div>
                 <p className="text-xs xq-text-secondary leading-relaxed">
-                  {cloudSignedIn
-                    ? `免费账号每日可体验 ${FREE_DAILY_AI_COACH_TRIAL_LIMIT} 次讲棋，升级 Pro 会员即可畅享不限次单步攻防讲解与整盘复盘总结。`
-                    : `登录账号即可每日免费体验 ${FREE_DAILY_AI_COACH_TRIAL_LIMIT} 次 AI 教练讲棋（Pro 会员不限次），结合引擎主变与中文棋理校验。`}
+                  {`登录账号即可免费不限次使用自配 Key / 本地模型，并每日免费体验 ${FREE_DAILY_AI_COACH_CLOUD_LIMIT} 次官方云端免配置 AI 教练。`}
                 </p>
               </div>
             </div>
@@ -935,7 +903,7 @@ export const AiCoachPanel: React.FC<AiCoachPanelProps> = ({
               onClick={() => onOpenMembership?.()}
               className="w-full py-2 px-3 rounded-lg xq-btn-primary text-xs font-medium inline-flex items-center justify-center gap-1.5 cursor-pointer"
             >
-              <span>{cloudSignedIn ? '升级 Pro 会员解锁不限次' : '登录免费体验 / 升级 Pro'}</span>
+              <span>登录免费使用</span>
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
 

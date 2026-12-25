@@ -505,6 +505,7 @@ export interface CloudCoachQuotaDto {
   dailyLimit: number;
   usedToday: number;
   remainingToday: number;
+  creditsBalance?: number;
 }
 
 export async function cloudCoachQuota(): Promise<CloudCoachQuotaDto | null> {

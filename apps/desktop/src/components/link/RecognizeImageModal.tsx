@@ -23,7 +23,6 @@ import {
 } from '../../cloudBridge';
 import { prepareVisionFeedbackImage } from '../../utils/visionFeedback';
 import { isTauriRuntime } from '../../engineBridge';
-import { getVisionQuota, recordDailyUsage } from '../../utils/featureGate';
 import { parseFenToPieces } from '../../utils/xiangqiRules';
 import {
   bytesToBase64,
@@ -137,9 +136,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
   const [previewFlipped, setPreviewFlipped] = useState(false);
   const [fenCopied, setFenCopied] = useState(false);
   const [feedbackState, setFeedbackState] = useState<'idle' | 'submitting' | 'sent'>('idle');
-  const [usageTick, setUsageTick] = useState(0);
-  const visionQuota = getVisionQuota(cloudStatus);
-  void usageTick;
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const currentFileRef = useRef<File | null>(null);
@@ -250,11 +246,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         setErr('图片识局仅支持桌面客户端运行，请在桌面版中使用');
         return;
       }
-      const currentQuota = getVisionQuota(cloudStatusRef.current);
-      if (!currentQuota.allowed) {
-        setErr(currentQuota.reason || '今日 AI 识谱次数已用完，请登录或升级 Pro 会员');
-        return;
-      }
       const seq = ++recognizeSeqRef.current;
       setBusy(true);
       setErr(null);
@@ -266,8 +257,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
           sideToMove: sideToMoveRef.current,
         });
         if (seq !== recognizeSeqRef.current) return;
-        recordDailyUsage('visionRecognize');
-        setUsageTick((t) => t + 1);
         setRes(out);
         setEditableFen(replaceFenTurn(out.fen, sideToMoveRef.current));
         setPreviewFlipped(out.orientation === 'black_bottom');
@@ -314,7 +303,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
         setPreviewFlipped(false);
         setFenCopied(false);
         setFeedbackState('idle');
-        if (tauriAvailable && getVisionQuota(cloudStatusRef.current).allowed) {
+        if (tauriAvailable) {
           void runRecognizeWithBase64(b64);
         }
       } catch {
@@ -460,14 +449,7 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
     onClose();
   };
 
-  const quotaLabel =
-    visionQuota.limit === null
-      ? 'Pro 会员 · 今日识谱不限次'
-      : visionQuota.tier === 'pro'
-        ? `Pro 会员 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`
-        : visionQuota.tier === 'free'
-          ? `免费账号 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`
-          : `游客体验 · 今日剩余识谱 ${visionQuota.remaining}/${visionQuota.limit} 次`;
+  const quotaLabel = '本机离线 AI 识局 · 免费不限次';
 
   const dragHandlers = {
     onDragEnter: (e: React.DragEvent<HTMLDivElement>) => {
@@ -577,15 +559,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
           </div>
           <div className="text-[11px] xq-text-muted flex items-center gap-2 flex-wrap justify-center">
             <span>{quotaLabel}</span>
-            {visionQuota.tier !== 'pro' && onOpenAccount && (
-              <button
-                type="button"
-                onClick={handleOpenAccount}
-                className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
-              >
-                {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
-              </button>
-            )}
           </div>
           {!tauriAvailable && (
             <div className="text-xs xq-text-muted">当前为浏览器预览模式，图片识局需在桌面端运行</div>
@@ -606,15 +579,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
             </div>
             <div className="text-[11px] xq-text-muted flex items-center gap-2 flex-wrap">
               <span>{quotaLabel}</span>
-              {visionQuota.tier !== 'pro' && onOpenAccount && (
-                <button
-                  type="button"
-                  onClick={handleOpenAccount}
-                  className="text-[var(--xq-accent-gold)] hover:underline cursor-pointer"
-                >
-                  {visionQuota.tier === 'guest' ? '登录享更多额度' : '升级 Pro 享高配额'}
-                </button>
-              )}
             </div>
           </div>
           <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -643,15 +607,6 @@ export const RecognizeImageModal: React.FC<RecognizeImageModalProps> = ({
       {err && (
         <div className="p-2.5 rounded-md border border-[var(--xq-accent-crimson)]/45 bg-[var(--xq-accent-crimson)]/10 text-xs text-[var(--xq-accent-crimson)] flex items-center justify-between gap-2">
           <span>{err}</span>
-          {!visionQuota.allowed && onOpenAccount && (
-            <button
-              type="button"
-              onClick={handleOpenAccount}
-              className="px-2.5 py-1 rounded xq-btn-primary text-[11px] shrink-0 cursor-pointer"
-            >
-              {visionQuota.tier === 'guest' ? '立即登录' : '升级 Pro'}
-            </button>
-          )}
         </div>
       )}
 

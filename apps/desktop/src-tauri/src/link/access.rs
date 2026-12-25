@@ -44,7 +44,7 @@ pub fn from_cloud(app: &AppHandle, games: &GamesState, cloud: &CloudSyncState) -
     let snap = cloud_sync::peek_entitlement_snapshot(app, games, cloud);
     evaluate(
         snap.signed_in,
-        snap.ai_coach || snap.link_auto_play,
+        snap.is_pro || snap.link_auto_play,
         snap.link_auto_play,
     )
 }
@@ -131,6 +131,17 @@ mod tests {
     #[test]
     fn free_can_observe_only() {
         let a = evaluate(true, false, false);
+        assert!(a.can_observe);
+        assert!(!a.can_camera);
+        assert!(!a.can_autoplay);
+    }
+
+    #[test]
+    fn free_with_cloud_ai_coach_cannot_use_camera() {
+        // Simulates free account where features.ai_coach=true (3/day trial) but is_pro=false.
+        let is_pro = false;
+        let link_auto_play = false;
+        let a = evaluate(true, is_pro || link_auto_play, link_auto_play);
         assert!(a.can_observe);
         assert!(!a.can_camera);
         assert!(!a.can_autoplay);
