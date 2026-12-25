@@ -11,7 +11,7 @@ use reqwest::blocking::Client;
 use reqwest::Method;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use xq_storage::CloudPackGameInput;
 use xq_sync_proto::{
     AuthResponse, BillingChannel, BillingOrderDto, BillingOrderStatus, BillingSkusResponse,
@@ -38,8 +38,10 @@ const META_SESSION_ID: &str = "cloud.session_id";
 const META_LAST_SYNC_AT: &str = "cloud.last_sync_at";
 const META_AUTH_METHOD: &str = "cloud.auth_method";
 const META_EMAIL_MASK: &str = "cloud.email_mask";
+const META_ENTITLEMENT_LEASE: &str = "cloud.entitlement_lease";
 /// Survives logout so same-account re-login can skip the merge/keep-offline dialog.
 const META_LAST_LINKED_USER_ID: &str = "cloud.last_linked_user_id";
+pub const EVENT_CLOUD_SESSION_INVALIDATED: &str = "cloud-session-invalidated";
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -540,6 +542,7 @@ fn clear_local_session_only(
         db.delete_sync_meta(META_LAST_SYNC_AT)?;
         db.delete_sync_meta(META_AUTH_METHOD)?;
         db.delete_sync_meta(META_EMAIL_MASK)?;
+        db.delete_sync_meta(META_ENTITLEMENT_LEASE)?;
         Ok(())
     });
     if let Ok(mut rt) = cloud_state.runtime.lock() {
@@ -547,6 +550,7 @@ fn clear_local_session_only(
         rt.verified_lease = None;
         rt.pending_auth = None;
     }
+    let _ = app.emit(EVENT_CLOUD_SESSION_INVALIDATED, "session_expired");
     // Host-side: unsigned users must not keep a live Link session.
     if let Some(link) = app.try_state::<crate::link::LinkState>() {
         crate::link::access::enforce_after_auth_change(
@@ -604,6 +608,19 @@ struct CloudCtx<'a> {
     device_id: &'a str,
 }
 
+fn extract_jwt_sid(access_token: &str) -> Option<String> {
+    let payload_b64 = access_token.split('.').nth(1)?;
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .ok()?;
+    let val: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    val.get("sid")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 fn refresh_tokens(ctx: CloudCtx<'_>, current: &StoredTokens) -> Result<StoredTokens, String> {
     let _refresh_guard = ctx
         .cloud_state
@@ -636,14 +653,19 @@ fn refresh_tokens(ctx: CloudCtx<'_>, current: &StoredTokens) -> Result<StoredTok
                 }
             },
         )?;
+    let next_session_id =
+        extract_jwt_sid(&pair.access_token).unwrap_or_else(|| current.session_id.clone());
     let next = StoredTokens {
         access_token: pair.access_token,
         refresh_token: pair.refresh_token,
-        session_id: current.session_id.clone(),
+        session_id: next_session_id.clone(),
         user_id: current.user_id.clone(),
         expires_at_ms: now_ms() + (pair.expires_in_sec as i64) * 1000,
     };
     TokenVault::save(ctx.app, &next)?;
+    let _ = with_db(ctx.app, ctx.games_state, |db| {
+        db.set_sync_meta(META_SESSION_ID, &next_session_id)
+    });
     Ok(next)
 }
 
@@ -724,10 +746,24 @@ fn fetch_and_verify_entitlements(
             .as_deref()
             .ok_or_else(|| "服务端未返回权益签名凭证，已拒绝未签名权益".to_string())?;
         let claims = crate::entitlement_guard::verify_embedded_lease(raw, expected_uid)?;
+        let _ = with_db(ctx.app, ctx.games_state, |db| {
+            db.set_sync_meta(META_ENTITLEMENT_LEASE, raw)
+        });
         Some(claims)
     } else if let Some(ref raw) = lease_raw {
-        crate::entitlement_guard::verify_embedded_lease(raw, expected_uid).ok()
+        match crate::entitlement_guard::verify_embedded_lease(raw, expected_uid) {
+            Ok(claims) => {
+                let _ = with_db(ctx.app, ctx.games_state, |db| {
+                    db.set_sync_meta(META_ENTITLEMENT_LEASE, raw)
+                });
+                Some(claims)
+            }
+            Err(_) => None,
+        }
     } else {
+        let _ = with_db(ctx.app, ctx.games_state, |db| {
+            db.delete_sync_meta(META_ENTITLEMENT_LEASE)
+        });
         None
     };
 
@@ -1117,6 +1153,38 @@ pub fn peek_entitlement_snapshot(
         return EntitlementSnapshot::default();
     }
     let now_sec = crate::entitlement_guard::now_unix_sec();
+    // Cold-start offline lease hydration: verify any persisted Ed25519 XQ-ENT lease
+    // before locking `runtime` (avoids holding the runtime mutex across SQLite I/O).
+    let needs_lease_load = cloud_state
+        .runtime
+        .lock()
+        .ok()
+        .map(|rt| {
+            rt.verified_lease
+                .as_ref()
+                .map(|l| l.exp <= now_sec)
+                .unwrap_or(true)
+        })
+        .unwrap_or(false);
+    if needs_lease_load {
+        let persisted_raw = with_db(app, games_state, |db| {
+            db.get_sync_meta(META_ENTITLEMENT_LEASE)
+        })
+        .ok()
+        .flatten();
+        if let Some(raw) = persisted_raw {
+            let expected_uid = user.as_ref().map(|u| u.user_id.to_string());
+            if let Ok(claims) =
+                crate::entitlement_guard::verify_embedded_lease(&raw, expected_uid.as_deref())
+            {
+                if claims.exp > now_sec {
+                    if let Ok(mut rt) = cloud_state.runtime.lock() {
+                        rt.verified_lease = Some(claims);
+                    }
+                }
+            }
+        }
+    }
     let (is_pro, link_auto_play, ai_coach, ai_coach_daily, live_broadcast) = cloud_state
         .runtime
         .lock()
@@ -2901,6 +2969,17 @@ mod tests {
             body: String::new(),
         };
         assert!(format_delete_account_error(&e401).contains("重新登录"));
+    }
+
+    #[test]
+    fn extract_jwt_sid_parses_valid_payload_and_rejects_invalid() {
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD
+            .encode(r#"{"sub":"u1","sid":"sess_new_123"}"#);
+        let token = format!("hdr.{payload}.sig");
+        assert_eq!(extract_jwt_sid(&token).as_deref(), Some("sess_new_123"));
+        assert_eq!(extract_jwt_sid("not-a-jwt"), None);
+        let no_sid = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(r#"{"sub":"u1"}"#);
+        assert_eq!(extract_jwt_sid(&format!("hdr.{no_sid}.sig")), None);
     }
 }
 

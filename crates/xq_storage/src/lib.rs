@@ -14,6 +14,7 @@ use xq_rules::{Move, Position, Square, FILES, START_FEN};
 pub use cloud_sync::{CloudPackGameInput, CloudPackImportSummary, CloudSyncApplyStats};
 
 pub const HISTORY_CAP: usize = 50;
+pub const HISTORY_TOMBSTONE_RETENTION_SECS: i64 = 30 * 86_400;
 pub const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -2366,7 +2367,22 @@ impl StorageDb {
                 self.remove_game_folder_links(id)?;
             }
         }
+        self.purge_expired_history_tombstones(now_secs())?;
         Ok(())
+    }
+
+    /// Physically deletes soft-deleted `source = 'history'` tombstones older than 30 days.
+    /// Never touches `source = 'library'` (user assets & cloud sync tombstones) or active rows.
+    fn purge_expired_history_tombstones(&self, now_ts: i64) -> Result<usize, String> {
+        let cutoff = now_ts.saturating_sub(HISTORY_TOMBSTONE_RETENTION_SECS);
+        let deleted = self
+            .conn
+            .execute(
+                "DELETE FROM games WHERE source = 'history' AND deleted_at IS NOT NULL AND deleted_at < ?1",
+                params![cutoff],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(deleted)
     }
 
     fn remove_game_positions(&self, game_id: i64) -> Result<(), String> {
@@ -3805,6 +3821,48 @@ mod tests {
         // Keep-offline detach must zero versions without leaving pushable dirty rows.
         db.cloud_prepare_account_switch(false).unwrap();
         assert_eq!(db.cloud_count_dirty().unwrap(), 0);
+
+        let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn purge_expired_history_tombstones_only_removes_old_deleted_history() {
+        let path = unique_temp_path("purge_hist_tombstones");
+        let db = StorageDb::open(&path).unwrap();
+        let now = 1_800_000_000_i64;
+        let old_ts = now - HISTORY_TOMBSTONE_RETENTION_SECS - 10;
+        let recent_ts = now - HISTORY_TOMBSTONE_RETENTION_SECS + 10;
+
+        let insert = |uuid: &str, source: &str, deleted_at: Option<i64>| {
+            db.conn
+                .execute(
+                    "INSERT INTO games (uuid, source, origin, start_fen, created_at, updated_at, deleted_at) VALUES (?1, ?2, 'study', ?3, ?4, ?4, ?5)",
+                    params![uuid, source, START_FEN, now, deleted_at],
+                )
+                .unwrap();
+        };
+
+        insert("h_old_deleted", "history", Some(old_ts));
+        insert("h_recent_deleted", "history", Some(recent_ts));
+        insert("h_active", "history", None);
+        insert("l_old_deleted", "library", Some(old_ts));
+        insert("l_active", "library", None);
+
+        let purged = db.purge_expired_history_tombstones(now).unwrap();
+        assert_eq!(purged, 1);
+
+        let remaining: Vec<String> = db
+            .conn
+            .prepare("SELECT uuid FROM games ORDER BY uuid ASC")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(
+            remaining,
+            vec!["h_active", "h_recent_deleted", "l_active", "l_old_deleted"]
+        );
 
         let _ = std::fs::remove_file(path);
     }

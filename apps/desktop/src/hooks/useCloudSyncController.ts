@@ -18,6 +18,7 @@ import {
   cloudRevokeDevice,
   cloudSyncNow,
   isCloudDesktopRuntime,
+  onCloudSessionInvalidated,
   type AccountLinkStrategy,
   type CloudAccountStatus,
   type CloudAuthStepResult,
@@ -177,6 +178,28 @@ export function useCloudSyncController({
       setLoading(false);
     }
   }, [isTauri, loadDevices, refreshStatus]);
+
+  useEffect(() => {
+    if (!isTauri) return;
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void onCloudSessionInvalidated(() => {
+      if (!active) return;
+      setDevices([]);
+      void refreshStatus();
+      onStatusMessage?.('登录状态已失效，请重新登录（本机棋谱已安全保留）');
+    }).then((fn) => {
+      if (active) {
+        unlisten = fn;
+      } else {
+        fn();
+      }
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, [isTauri, onStatusMessage, refreshStatus]);
 
   useEffect(() => {
     if (!isTauri) return;

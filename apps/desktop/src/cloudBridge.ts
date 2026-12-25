@@ -1,4 +1,5 @@
 import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 
 export function isCloudDesktopRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -534,4 +535,15 @@ export async function cloudCreateShareSnapshot(input: {
 }): Promise<CloudShareSnapshotResult | null> {
   if (!isCloudDesktopRuntime()) return null;
   return await invoke<CloudShareSnapshotResult>('cloud_create_share_snapshot', { input });
+}
+
+export async function onCloudSessionInvalidated(
+  listener: (reason: string) => void,
+): Promise<() => void> {
+  if (!isCloudDesktopRuntime()) {
+    return () => {};
+  }
+  return await listen<string>('cloud-session-invalidated', (event) => {
+    listener(event.payload || 'session_expired');
+  });
 }
