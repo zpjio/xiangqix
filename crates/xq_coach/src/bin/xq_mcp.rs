@@ -15,15 +15,23 @@ use serde_json::{json, Value};
 use xq_coach::{handle_mcp_request, OfflineStorageBackend};
 use xq_storage::StorageDb;
 
+const MAX_MCP_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+
 fn parse_loopback_url(url: &str) -> Result<(String, u16, String), String> {
-    let rest = url
-        .trim()
+    let trimmed = url.trim();
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL 包含非法空白或控制字符".to_string());
+    }
+    let rest = trimmed
         .strip_prefix("http://")
         .ok_or_else(|| "仅支持本地 http://127.0.0.1:<port>/mcp 地址".to_string())?;
     let (host_port, path) = match rest.find('/') {
         Some(idx) => (&rest[..idx], rest[idx..].to_string()),
         None => (rest, "/mcp".to_string()),
     };
+    if !path.starts_with('/') || path.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL 路径无效".to_string());
+    }
     let (host, port_str) = host_port
         .rsplit_once(':')
         .ok_or_else(|| "URL 缺少端口号".to_string())?;
@@ -36,23 +44,41 @@ fn parse_loopback_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host.to_string(), port, path))
 }
 
-fn post_loopback_json(host: &str, port: u16, path: &str, body: &str) -> Result<String, String> {
+fn post_loopback_json(
+    host: &str,
+    port: u16,
+    path: &str,
+    token: Option<&str>,
+    body: &str,
+) -> Result<String, String> {
     let mut stream = TcpStream::connect((host, port))
         .map_err(|e| format!("无法连接桌面端 MCP 服务 ({host}:{port})：{e}"))?;
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
 
+    let auth_line = match token.map(str::trim).filter(|t| !t.is_empty()) {
+        Some(t) if !t.chars().any(|c| c.is_control()) => {
+            format!("Authorization: Bearer {t}\r\n")
+        }
+        Some(_) => return Err("MCP Token 包含非法控制字符".to_string()),
+        None => String::new(),
+    };
     let req = format!(
-        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        "POST {path} HTTP/1.1\r\nHost: {host}:{port}\r\n{auth_line}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     );
     stream
         .write_all(req.as_bytes())
         .map_err(|e| format!("发送请求失败：{e}"))?;
-    let mut raw = String::new();
+    let mut raw_bytes = Vec::new();
     stream
-        .read_to_string(&mut raw)
+        .take(MAX_MCP_RESPONSE_BYTES + 1)
+        .read_to_end(&mut raw_bytes)
         .map_err(|e| format!("读取响应失败：{e}"))?;
+    if raw_bytes.len() as u64 > MAX_MCP_RESPONSE_BYTES {
+        return Err("桌面端 MCP 响应体积超出上限（4 MiB）".to_string());
+    }
+    let raw = String::from_utf8_lossy(&raw_bytes);
     parse_http_json_response(&raw)
 }
 
@@ -76,6 +102,9 @@ fn parse_http_json_response(raw: &str) -> Result<String, String> {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut bridge_url: Option<String> = None;
+    let mut bridge_token: Option<String> = std::env::var("XIANGQIX_MCP_TOKEN")
+        .ok()
+        .filter(|s| !s.trim().is_empty());
     let mut db_path: Option<PathBuf> = None;
 
     let mut i = 1;
@@ -83,6 +112,10 @@ fn main() {
         match args[i].as_str() {
             "--url" if i + 1 < args.len() => {
                 bridge_url = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--token" if i + 1 < args.len() => {
+                bridge_token = Some(args[i + 1].clone());
                 i += 2;
             }
             "--db" if i + 1 < args.len() => {
@@ -93,8 +126,8 @@ fn main() {
                 eprintln!(
                     "xq_mcp — XiangqiX read-only stdio MCP server\n\
                      Usage:\n  \
-                       xq_mcp --url http://127.0.0.1:19235/mcp   # bridge to running desktop app\n  \
-                       xq_mcp --db /path/to/games.sqlite         # offline read-only library mode"
+                       xq_mcp --url http://127.0.0.1:19235/mcp [--token <token>]   # bridge to running desktop app (or set XIANGQIX_MCP_TOKEN)\n  \
+                       xq_mcp --db /path/to/games.sqlite                           # offline read-only library mode"
                 );
                 return;
             }
@@ -158,10 +191,10 @@ fn main() {
                 .map(|m| m.starts_with("notifications/"))
                 .unwrap_or(false)
             {
-                let _ = post_loopback_json(host, port, path, trimmed);
+                let _ = post_loopback_json(host, port, path, bridge_token.as_deref(), trimmed);
                 continue;
             }
-            match post_loopback_json(host, port, path, trimmed) {
+            match post_loopback_json(host, port, path, bridge_token.as_deref(), trimmed) {
                 Ok(resp) if !resp.is_empty() => {
                     let _ = writeln!(stdout, "{resp}");
                     let _ = stdout.flush();

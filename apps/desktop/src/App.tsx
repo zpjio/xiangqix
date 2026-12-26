@@ -5,12 +5,14 @@
 
 import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { AppTopBanners } from './components/AppTopBanners';
-import { LinkMiniHud } from './components/link/LinkMiniHud';
 import { linkSetMiniWindowMode, linkSetWindowAlwaysOnTop } from './linkBridge';
 import { StatusBar } from './components/StatusBar';
 import { ActivityRail } from './components/ActivityRail';
 import { Titlebar } from './components/Titlebar';
 
+const LinkMiniHud = lazy(() =>
+  import('./components/link/LinkMiniHud').then((m) => ({ default: m.LinkMiniHud })),
+);
 const OpeningBookPanel = lazy(() =>
   import('./components/OpeningBookPanel').then((m) => ({ default: m.OpeningBookPanel })),
 );
@@ -19,7 +21,7 @@ import { WorkspaceRightSidebar } from './components/WorkspaceRightSidebar';
 import { buildCenterStageProps, buildRightSidebarProps } from './components/buildWorkspaceProps';
 import { ModalHost } from './components/modals/ModalHost';
 import { buildModalHostProps } from './components/modals/buildModalHostProps';
-import { SAMPLE_MASTER_METADATA } from './constants/xiangqiConstants';
+import { DEFAULT_CLOUD_BOOK_ENDPOINT, SAMPLE_MASTER_METADATA } from './constants/xiangqiConstants';
 import { stopLiveAnalysis } from './hostEngine';
 import { consumeLinkReopenModalFlag } from './linkBridge';
 import { useAppSideEffects } from './hooks/useAppSideEffects';
@@ -89,7 +91,6 @@ import {
   getActiveNodeAnnotations,
   selectPlyInTree,
 } from './utils/moveTree';
-import { DEFAULT_CLOUD_BOOK_ENDPOINT } from './utils/openingSources';
 import { parseShareHashFromLocation } from './utils/shareExport';
 import { bindAudioUnlockOnGesture, unlockAudioContext } from './utils/soundEffects';
 import { calculateMaterialAndCaptures, isCampInCheck } from './utils/xiangqiRules';
@@ -458,6 +459,8 @@ export default function App() {
   const opening = useOpeningAndMistakesController({
     positionSearchRequested:
       activeModal === 'library' && libraryPositionSearchActive,
+    rightTab,
+    wideThreeCol,
     workspace,
     pieces: sess.pieces,
     turn: sess.turn,
@@ -1578,6 +1581,7 @@ export default function App() {
 
   if (linkMiniMode && link.uiState.active) {
     return (
+      <Suspense fallback={null}>
       <LinkMiniHud
         uiState={link.uiState}
         stylePreset={link.config.style}
@@ -1649,6 +1653,7 @@ export default function App() {
           void link.stopSession();
         }}
       />
+      </Suspense>
     );
   }
 

@@ -128,8 +128,15 @@ export function useStudySessionState({
   const [clockPresetId, setClockPresetId] = useState<ChessClockPresetId>(
     () => initialPrefs.clockPresetId || 'none',
   );
-  const initialClockMs = (CHESS_CLOCK_PRESETS.find((p) => p.id === (initialPrefs.clockPresetId || 'none')) || CHESS_CLOCK_PRESETS[0]).initialMs;
-  const clockStoreRef = useRef(createMatchClockStore(initialClockMs, initialClockMs));
+  const clockStoreInitRef = useRef<ReturnType<typeof createMatchClockStore> | null>(null);
+  if (!clockStoreInitRef.current) {
+    const initialClockMs = (
+      CHESS_CLOCK_PRESETS.find((p) => p.id === (initialPrefs.clockPresetId || 'none')) ||
+      CHESS_CLOCK_PRESETS[0]
+    ).initialMs;
+    clockStoreInitRef.current = createMatchClockStore(initialClockMs, initialClockMs);
+  }
+  const clockStoreRef = clockStoreInitRef as React.MutableRefObject<ReturnType<typeof createMatchClockStore>>;
   const [clockPaused, setClockPaused] = useState(false);
   const lastClockTickSecRef = useRef<{ camp: Camp; sec: number } | null>(null);
   const resetClocksForPreset = useCallback(
@@ -218,10 +225,15 @@ export function useStudySessionState({
     [applyStudyMoveTree],
   );
 
+  const studyPersistMountedRef = useRef(false);
   useEffect(() => {
     if (workspace !== 'study') return;
     const snap = captureStudy();
     studySnapRef.current = snap;
+    if (!studyPersistMountedRef.current) {
+      studyPersistMountedRef.current = true;
+      return;
+    }
     const timer = window.setTimeout(() => {
       const result = saveStudySnapshot(snap);
       if (result === 'quota') {

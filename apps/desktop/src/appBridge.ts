@@ -383,14 +383,20 @@ export async function openExternalUrl(url: string): Promise<void> {
   if (!trimmed) {
     throw new Error("地址暂未开放");
   }
-  if (!(trimmed.startsWith("https://") || trimmed.startsWith("mailto:"))) {
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("无效的链接地址");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "mailto:") {
     throw new Error("不支持的链接协议");
   }
   if (!inTauri()) {
-    window.open(trimmed, "_blank", "noopener,noreferrer");
+    window.open(parsed.toString(), "_blank", "noopener,noreferrer");
     return;
   }
-  await invoke("app_open_url", { url: trimmed });
+  await invoke("app_open_url", { url: parsed.toString() });
 }
 
 export async function checkAppUpdate(): Promise<UpdateCheckResult> {
@@ -470,12 +476,6 @@ export type StagedUpdateResult = {
 export async function downloadAppUpdate(): Promise<UpdateDownloadResult> {
   if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
   return invoke<UpdateDownloadResult>("app_download_update");
-}
-
-/** Open the verified installer from the app cache. */
-export async function installAppUpdate(result: UpdateDownloadResult): Promise<void> {
-  if (!inTauri()) throw new Error("应用内更新仅支持桌面客户端");
-  await invoke("app_install_update", { path: result.path });
 }
 
 /**

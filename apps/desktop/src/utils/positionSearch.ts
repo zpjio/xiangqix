@@ -1,5 +1,4 @@
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
-import { wasmPositionKeys } from '../wasm/xqCoreWasm';
 import {
   Camp,
   CompactMoveTreeNode,
@@ -15,7 +14,6 @@ import {
   getPieceAt,
   getPositionKeyFromPieces,
   parseFenToPieces,
-  piecesToFen,
   replayCompactMoves,
 } from './xiangqiRules';
 
@@ -37,9 +35,8 @@ interface IndexedGamePosition {
 const indexedGameCache = new WeakMap<LibraryGameItem, IndexedGamePosition[]>();
 
 function positionKeyFromBoard(pieces: Piece[], turn: Camp): string {
-  const fen = piecesToFen(pieces, turn);
-  const wasm = wasmPositionKeys(fen);
-  if (wasm?.exactHex) return wasm.exactHex;
+  // Must use the exact same key representation as `buildIndexedPositionsForGame`
+  // (`getPositionKeyFromPieces`); mixing WASM 64-bit Zobrist hex with FEN keys caused 0 hits.
   return getPositionKeyFromPieces(pieces, turn);
 }
 

@@ -28,16 +28,31 @@ export function bindAudioUnlockOnGesture(): () => void {
     return () => {};
   }
   unlockListenersBound = true;
-  const unlock = () => {
-    unlockAudioContext();
-  };
-  window.addEventListener('pointerdown', unlock, { capture: true });
-  window.addEventListener('keydown', unlock, { capture: true });
-  return () => {
+  const detach = () => {
     window.removeEventListener('pointerdown', unlock, { capture: true });
     window.removeEventListener('keydown', unlock, { capture: true });
     unlockListenersBound = false;
   };
+  const unlock = () => {
+    const ctx = getOrCreateAudioContext();
+    if (!ctx) {
+      detach();
+      return;
+    }
+    if (ctx.state === 'running') {
+      detach();
+      return;
+    }
+    void ctx
+      .resume()
+      .then(() => {
+        if (ctx.state === 'running') detach();
+      })
+      .catch(() => {});
+  };
+  window.addEventListener('pointerdown', unlock, { capture: true });
+  window.addEventListener('keydown', unlock, { capture: true });
+  return detach;
 }
 
 function withRunningAudioContext(play: (ctx: AudioContext) => void): void {

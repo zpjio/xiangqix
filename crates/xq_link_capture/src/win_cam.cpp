@@ -7,6 +7,7 @@
 #include <mfreadwrite.h>
 #include <mferror.h>
 
+#include <limits.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -115,8 +116,9 @@ int32_t xq_win_camera_list(XqWinCameraEntry *out_buf, int32_t max_count) {
                         WideCharToMultiByte(
                             CP_UTF8, 0, wname, -1,
                             out_buf[written].name,
-                            (int)sizeof(out_buf[written].name),
+                            (int)sizeof(out_buf[written].name) - 1,
                             nullptr, nullptr);
+                        out_buf[written].name[sizeof(out_buf[written].name) - 1] = '\0';
                         CoTaskMemFree(wname);
                     } else {
                         snprintf(out_buf[written].name, sizeof(out_buf[written].name),
@@ -332,8 +334,19 @@ int32_t xq_win_camera_grab(void *ptr,
         return -7;
     }
 
+    if (w == 0 || height == 0 || w > 16384 || height > 16384 || stride == LONG_MIN) {
+        buf->Unlock();
+        buf->Release();
+        return -8;
+    }
     bool bottom_up = stride < 0;
     size_t abs_stride = (size_t)(bottom_up ? -stride : stride);
+    size_t row_bytes = (size_t)w * 4;
+    if (abs_stride < row_bytes || abs_stride > SIZE_MAX / (size_t)height) {
+        buf->Unlock();
+        buf->Release();
+        return -8;
+    }
     size_t min_bytes = abs_stride * (size_t)height;
     if ((size_t)cur_len < min_bytes) {
         buf->Unlock();

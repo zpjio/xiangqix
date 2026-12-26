@@ -9,7 +9,9 @@ import type {
   MistakeCardItem,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { LinkSessionBar } from './link/LinkPanel';
+const LinkSessionBar = React.lazy(() =>
+  import('./link/LinkPanel').then((m) => ({ default: m.LinkSessionBar })),
+);
 
 export interface AppTopBannersProps {
   isRootFileDragging: boolean;
@@ -285,6 +287,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
       );
     })()}
     {linkUiState?.active && (
+      <React.Suspense fallback={null}>
       <LinkSessionBar
         uiState={linkUiState}
         stylePreset={linkStylePreset}
@@ -315,6 +318,7 @@ export const AppTopBanners: React.FC<AppTopBannersProps> = ({
         onDisconnect={() => onDisconnectLink?.()}
         onReturnToStudy={onReturnToStudy}
       />
+      </React.Suspense>
     )}
     {isRootFileDragging && (
       <div className="fixed inset-0 z-50 bg-[var(--xq-bg-backdrop)] backdrop-blur-[2px] flex items-center justify-center p-4 pointer-events-none">

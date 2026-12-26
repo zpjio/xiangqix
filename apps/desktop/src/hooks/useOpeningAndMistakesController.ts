@@ -31,6 +31,7 @@ import type {
   Piece,
   Position,
   PositionSearchHit,
+  StudyRightTab,
   WorkspaceMode,
 } from '../types/xiangqi';
 import {
@@ -43,14 +44,6 @@ import {
   resolveMistakeCardBoardState,
 } from '../utils/libraryRepository';
 import { buildMoveTreeFromLinearMoves, serializeMoveTreeToCompact } from '../utils/moveTree';
-import {
-  buildPrivateOpeningTree,
-  lookupExternalOpeningBook,
-  lookupPersonalOpeningBook,
-  lookupPersonalOpeningFromStats,
-  parseExternalOpeningBookFile,
-  queryCloudOpeningBook,
-} from '../utils/openingSources';
 import { searchLibraryByPosition } from '../utils/positionSearch';
 import { readStoredMistakeCards, writeStoredMistakeCards } from '../utils/storage';
 import {
@@ -80,6 +73,8 @@ export interface UseOpeningAndMistakesParams {
   cloudBookEndpoint: string;
   reviewRuntime: GameReviewRuntime | null;
   soundEnabled: boolean;
+  rightTab?: StudyRightTab;
+  wideThreeCol?: boolean;
   positionSearchRequested?: boolean;
   commitStudySession: (snap: StudySnapshot, message: string) => void;
   setRightTab: React.Dispatch<React.SetStateAction<'moves' | 'review' | 'opening'>>;
@@ -112,6 +107,8 @@ export function useOpeningAndMistakesController({
   cloudBookEndpoint,
   reviewRuntime,
   soundEnabled,
+  rightTab,
+  wideThreeCol = false,
   positionSearchRequested = false,
   commitStudySession,
   setRightTab,
@@ -172,16 +169,6 @@ export function useOpeningAndMistakesController({
       mistakeSqliteReadyRef.current = true;
     }
   }, []);
-
-  useEffect(() => {
-    if (!isTauriRuntime()) return;
-    if (
-      typeof window !== 'undefined' &&
-      window.localStorage.getItem('xiangqix_sqlite_v4_migrated') === '1'
-    ) {
-      void refreshMistakeCards();
-    }
-  }, [refreshMistakeCards]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -373,7 +360,11 @@ export function useOpeningAndMistakesController({
     () => new Map(libraryGames.map((g) => [g.id, g])),
     [libraryGames],
   );
-  const shouldSearchPositions = isOpeningContext || Boolean(positionSearchRequested);
+  const libraryGameByIdRef = useRef(libraryGameById);
+  libraryGameByIdRef.current = libraryGameById;
+  const shouldSearchPositions =
+    Boolean(positionSearchRequested) ||
+    (workspace === 'study' && (rightTab === 'opening' || Boolean(wideThreeCol)));
   const builtinPositionHits = useMemo(
     () => (shouldSearchPositions ? searchLibraryByPosition(pieces, turn, builtinLibraryGames) : []),
     [shouldSearchPositions, pieces, turn, builtinLibraryGames],
@@ -387,39 +378,43 @@ export function useOpeningAndMistakesController({
     }
     let cancelled = false;
     const currentFen = piecesToFen(pieces, turn);
-    void (async () => {
-      const rows = await gamesSearchPosition(currentFen, { limit: 500 });
-      if (cancelled || !rows) return;
-      const mapped: PositionSearchHit[] = [];
-      for (const row of rows) {
-        const game = libraryGameById.get(String(row.gameId)) ?? positionHitDtoToLibraryItem(row);
-        const nextNotation = row.nextMoveNotation ?? undefined;
-        const snippet =
-          row.comment && row.comment.trim()
-            ? row.comment.trim()
-            : nextNotation
-              ? row.matchedPly === 0
-                ? `起手变着：${nextNotation}`
-                : `第 ${row.matchedPly} 手后接走：${nextNotation}`
-              : row.matchedPly > 0
-                ? `匹配至第 ${row.matchedPly} 手末盘`
-                : game.description || game.opening;
-        mapped.push({
-          gameId: game.id,
-          game,
-          matchedPly: row.matchedPly,
-          matchedNodeId: row.matchedNodeId,
-          isMirrored: row.isMirrored,
-          nextMoveNotation: nextNotation,
-          contextSnippet: snippet,
-        });
-      }
-      setDbPositionHits(mapped);
-    })();
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const rows = await gamesSearchPosition(currentFen, { limit: 500 });
+        if (cancelled || !rows) return;
+        const byId = libraryGameByIdRef.current;
+        const mapped: PositionSearchHit[] = [];
+        for (const row of rows) {
+          const game = byId.get(String(row.gameId)) ?? positionHitDtoToLibraryItem(row);
+          const nextNotation = row.nextMoveNotation ?? undefined;
+          const snippet =
+            row.comment && row.comment.trim()
+              ? row.comment.trim()
+              : nextNotation
+                ? row.matchedPly === 0
+                  ? `起手变着：${nextNotation}`
+                  : `第 ${row.matchedPly} 手后接走：${nextNotation}`
+                : row.matchedPly > 0
+                  ? `匹配至第 ${row.matchedPly} 手末盘`
+                  : game.description || game.opening;
+          mapped.push({
+            gameId: game.id,
+            game,
+            matchedPly: row.matchedPly,
+            matchedNodeId: row.matchedNodeId,
+            isMirrored: row.isMirrored,
+            nextMoveNotation: nextNotation,
+            contextSnippet: snippet,
+          });
+        }
+        setDbPositionHits(mapped);
+      })();
+    }, 120);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [tauriMode, shouldSearchPositions, pieces, turn, libraryGameById]);
+  }, [tauriMode, shouldSearchPositions, pieces, turn]);
 
   const positionSearchHits = useMemo(() => {
     if (!shouldSearchPositions) return [];
@@ -446,12 +441,35 @@ export function useOpeningAndMistakesController({
     return merged;
   }, [shouldSearchPositions, tauriMode, builtinPositionHits, dbPositionHits]);
 
+  const [openingSourcesMod, setOpeningSourcesMod] = useState<
+    typeof import('../utils/openingSources') | null
+  >(null);
+
+  useEffect(() => {
+    if (!isOpeningContext || openingSourceMode === 'builtin' || openingSourcesMod) return;
+    let cancelled = false;
+    void import('../utils/openingSources').then((mod) => {
+      if (!cancelled) setOpeningSourcesMod(mod);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpeningContext, openingSourceMode, openingSourcesMod]);
+
   const personalOpeningTree = useMemo(() => {
-    if (!isOpeningContext || openingSourceMode !== 'personal') {
+    if (!isOpeningContext || openingSourceMode !== 'personal' || !openingSourcesMod) {
       return { nodeCount: 0, sourceGamesCount: 0, nodesByKey: new Map() };
     }
-    return buildPrivateOpeningTree(libraryGames, privateTreeFolderId);
-  }, [isOpeningContext, openingSourceMode, libraryGames, privateTreeFolderId]);
+    return openingSourcesMod.buildPrivateOpeningTree(libraryGames, privateTreeFolderId);
+  }, [isOpeningContext, openingSourceMode, openingSourcesMod, libraryGames, privateTreeFolderId]);
+
+  const personalTreeStats = useMemo(
+    () => ({
+      nodeCount: personalOpeningTree.nodeCount,
+      sourceGamesCount: personalOpeningTree.sourceGamesCount,
+    }),
+    [personalOpeningTree.nodeCount, personalOpeningTree.sourceGamesCount],
+  );
 
   const [personalSqlStats, setPersonalSqlStats] = useState<
     import('../engineBridge').OpeningMoveStatDto[] | null
@@ -474,14 +492,15 @@ export function useOpeningAndMistakesController({
   }, [tauriMode, isOpeningContext, openingSourceMode, pieces, turn, privateTreeFolderId]);
 
   const personalOpeningResult = useMemo(() => {
-    if (!isOpeningContext || openingSourceMode !== 'personal') return null;
+    if (!isOpeningContext || openingSourceMode !== 'personal' || !openingSourcesMod) return null;
     if (personalSqlStats && personalSqlStats.length > 0) {
-      return lookupPersonalOpeningFromStats(personalSqlStats, pieces, turn);
+      return openingSourcesMod.lookupPersonalOpeningFromStats(personalSqlStats, pieces, turn);
     }
-    return lookupPersonalOpeningBook(personalOpeningTree, pieces, turn);
+    return openingSourcesMod.lookupPersonalOpeningBook(personalOpeningTree, pieces, turn);
   }, [
     isOpeningContext,
     openingSourceMode,
+    openingSourcesMod,
     personalSqlStats,
     personalOpeningTree,
     pieces,
@@ -489,25 +508,30 @@ export function useOpeningAndMistakesController({
   ]);
   const externalOpeningResult = useMemo(
     () =>
-      isOpeningContext && openingSourceMode === 'external'
-        ? lookupExternalOpeningBook(externalBooks, pieces, turn)
+      isOpeningContext && openingSourceMode === 'external' && openingSourcesMod
+        ? openingSourcesMod.lookupExternalOpeningBook(externalBooks, pieces, turn)
         : { moves: [], isMirrored: false, matchedBookNames: [] },
-    [isOpeningContext, openingSourceMode, externalBooks, pieces, turn],
+    [isOpeningContext, openingSourceMode, openingSourcesMod, externalBooks, pieces, turn],
   );
 
-  const handleMountExternalBookFiles = useCallback(async (files: File[]) => {
-    const addedDatasets: ExternalOpeningBookDataset[] = [];
-    const errors: string[] = [];
-    for (const file of files) {
-      const res = await parseExternalOpeningBookFile(file);
-      if (res.dataset) addedDatasets.push(res.dataset);
-      else if (res.error) errors.push(res.error);
-    }
-    if (addedDatasets.length > 0) {
-      setExternalBooks((prev) => [...prev, ...addedDatasets]);
-    }
-    return { added: addedDatasets.length, errors };
-  }, []);
+  const handleMountExternalBookFiles = useCallback(
+    async (files: File[]) => {
+      const mod = openingSourcesMod ?? (await import('../utils/openingSources'));
+      if (!openingSourcesMod) setOpeningSourcesMod(mod);
+      const addedDatasets: ExternalOpeningBookDataset[] = [];
+      const errors: string[] = [];
+      for (const file of files) {
+        const res = await mod.parseExternalOpeningBookFile(file);
+        if (res.dataset) addedDatasets.push(res.dataset);
+        else if (res.error) errors.push(res.error);
+      }
+      if (addedDatasets.length > 0) {
+        setExternalBooks((prev) => [...prev, ...addedDatasets]);
+      }
+      return { added: addedDatasets.length, errors };
+    },
+    [openingSourcesMod],
+  );
 
   const handleRemoveExternalBook = useCallback((bookId: string) => {
     setExternalBooks((prev) => prev.filter((b) => b.id !== bookId));
@@ -528,19 +552,26 @@ export function useOpeningAndMistakesController({
     setCloudBookStatus('loading');
     setCloudBookMessage('正在向云库请求当前局面的推荐着法…');
 
-    void queryCloudOpeningBook({
-      enabled: true,
-      fen,
-      pieces,
-      turn,
-      endpoint: cloudBookEndpoint,
-      signal: controller.signal,
-    }).then((res) => {
-      if (controller.signal.aborted) return;
-      setCloudBookStatus(res.status);
-      setCloudBookMoves(res.moves);
-      setCloudBookMessage(res.message);
-    });
+    void (openingSourcesMod
+      ? Promise.resolve(openingSourcesMod)
+      : import('../utils/openingSources')
+    )
+      .then((mod) =>
+        mod.queryCloudOpeningBook({
+          enabled: true,
+          fen,
+          pieces,
+          turn,
+          endpoint: cloudBookEndpoint,
+          signal: controller.signal,
+        }),
+      )
+      .then((res) => {
+        if (controller.signal.aborted) return;
+        setCloudBookStatus(res.status);
+        setCloudBookMoves(res.moves);
+        setCloudBookMessage(res.message);
+      });
 
     return () => controller.abort();
   }, [
@@ -1063,6 +1094,7 @@ export function useOpeningAndMistakesController({
     matchedLibraryCount,
     positionSearchHits,
     personalOpeningTree,
+    personalTreeStats,
     personalOpeningResult,
     externalOpeningResult,
     mistakeCards,

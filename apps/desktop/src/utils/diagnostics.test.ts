@@ -113,4 +113,19 @@ describe('diagnostics', () => {
     const d = new Date(2026, 11, 22, 9, 5, 0);
     expect(formatDiagnosticFilename(d)).toBe('xiangqix-diagnostics-20261222-0905.txt');
   });
+
+  it('redacts standalone API keys, auth_key, cookies, share hashes, and handoff payloads', () => {
+    const raw =
+      'key=sk-proj-abcdef1234567890XYZ google=AIzaSyA1234567890abcdefghijk auth_key=mysecret123 cookie=sid=abc123 https://xiangqix.com/#share=eyJ2IjoxLCJmIjoiaW5pdCJ9 xiangqix://handoff/pgn/abc123def456';
+    const clean = sanitizeDiagnosticText(raw);
+    expect(clean).not.toContain('sk-proj-abcdef1234567890XYZ');
+    expect(clean).not.toContain('AIzaSyA1234567890abcdefghijk');
+    expect(clean).not.toContain('mysecret123');
+    expect(clean).not.toContain('sid=abc123');
+    expect(clean).not.toContain('eyJ2IjoxLCJmIjoiaW5pdCJ9');
+    expect(clean).not.toContain('abc123def456');
+    expect(clean).toContain('[REDACTED_API_KEY]');
+    expect(clean).toContain('#share=[REDACTED]');
+    expect(clean).toContain('xiangqix://handoff/pgn/[REDACTED]');
+  });
 });

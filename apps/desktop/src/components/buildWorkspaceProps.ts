@@ -355,7 +355,7 @@ export function buildRightSidebarProps(a: BuildWorkspacePropsArgs): WorkspaceRig
     openingSourceMode: a.opening.openingSourceMode,
     privateTreeFolderId: a.opening.privateTreeFolderId,
     libraryFolders: a.lib.libraryFolders,
-    personalTreeStats: { nodeCount: a.opening.personalOpeningTree.nodeCount, sourceGamesCount: a.opening.personalOpeningTree.sourceGamesCount },
+    personalTreeStats: a.opening.personalTreeStats,
     personalMatchedNode: a.opening.personalOpeningResult?.node ?? null,
     isPersonalMirrored: a.opening.personalOpeningResult?.isMirrored ?? false,
     externalBooks: a.opening.externalBooks,

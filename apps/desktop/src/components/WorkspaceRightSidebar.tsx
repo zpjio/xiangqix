@@ -3,12 +3,10 @@ import { Award, BookMarked, BookOpen, ChevronRight, Pause, Play, Radio, Sparkles
 import { serializeReview, snapshotFromRuntime, type GameReviewProfile, type GameReviewRuntime } from '../gameReview';
 import { boardFen, moveToUci, startFenFromMoveList } from '../fenAdapter';
 import {
-  coachGetConfig,
   coachUpdateLiveContext,
   formatCoachCommentaryForNote,
   moveRecordToComparison,
   multiPvToCoachCandidates,
-  subscribeCoachConfigChanged,
 } from '../coachBridge';
 import { useLiveCoachBroadcast } from '../hooks/useLiveCoachBroadcast';
 import type { LinkUiState } from '../types/link';
@@ -522,7 +520,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     props.identifiedOpeningName ??
     props.lastMatchedOpeningInfo?.openingName ??
     null;
-  const [coachMcpRunning, setCoachMcpRunning] = React.useState(false);
+  const [coachMcpRunningOverride, setCoachMcpRunningOverride] = React.useState<boolean | null>(null);
   const [coachMounted, setCoachMounted] = React.useState(rightTab === 'coach');
   React.useEffect(() => {
     if (rightTab === 'coach' && !coachMounted) {
@@ -658,23 +656,8 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
     pausedByWorkspace: workspace === 'setup',
     entitled: Boolean(props.canUseLiveBroadcast),
   });
+  const coachMcpRunning = coachMcpRunningOverride ?? Boolean(liveBroadcast.config?.mcpRunning);
   const lastLiveSyncSigRef = React.useRef<string>('');
-
-  React.useEffect(() => {
-    let active = true;
-    coachGetConfig()
-      .then((cfg) => {
-        if (active) setCoachMcpRunning(cfg.mcpRunning);
-      })
-      .catch(() => {});
-    const unsubscribe = subscribeCoachConfigChanged((cfg) => {
-      if (active) setCoachMcpRunning(cfg.mcpRunning);
-    });
-    return () => {
-      active = false;
-      unsubscribe();
-    };
-  }, []);
 
   const triggerCoachAction = React.useCallback(
     (type: 'position' | 'review', question?: string) => {
@@ -1222,7 +1205,7 @@ export const WorkspaceRightSidebar: React.FC<WorkspaceRightSidebarProps> = React
                   canUseAiCoach={Boolean(props.canUseAiCoach)}
                   onOpenMembership={() => props.onOpenModal('account', { returnTo: 'close', requirePro: true })}
                   onOpenSettings={() => props.onOpenModal('settings', { settingsTab: 'ai-coach' })}
-                  onMcpRunningChange={setCoachMcpRunning}
+                  onMcpRunningChange={setCoachMcpRunningOverride}
                   liveBroadcast={liveBroadcast}
                 />
               </React.Suspense>

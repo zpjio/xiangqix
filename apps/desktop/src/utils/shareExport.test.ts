@@ -96,4 +96,30 @@ describe('shareExport growth & organic sharing helpers', () => {
     expect(invite).toContain('?ref=REF-7788');
     expect(invite).toContain('REF-7788');
   });
+
+  it('rejects oversized share tokens and sanitizes malformed metadata / prototype keys', () => {
+    const huge = `#share=${'A'.repeat(70_000)}`;
+    expect(parseShareUrlFromText(huge)).toBeNull();
+
+    const payload = {
+      v: 1,
+      r: { bad: true },
+      b: '黑方测试',
+      m: ['h2e2'],
+      mt: {
+        rootId: 'root',
+        activeNodeId: 'root',
+        nodes: {
+          root: { id: 'root', parentId: null, childrenIds: [] },
+          __proto__: { id: '__proto__', parentId: 'root', childrenIds: [] },
+        },
+      },
+    };
+    const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+    const parsed = parseShareUrlFromText(`https://xiangqix.com/#share=${encoded}`);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.metadata.redPlayer).toBeUndefined();
+    expect(parsed!.metadata.blackPlayer).toBe('黑方测试');
+    expect(Object.prototype.hasOwnProperty.call(parsed!.moveTree?.nodes ?? {}, '__proto__')).toBe(false);
+  });
 });

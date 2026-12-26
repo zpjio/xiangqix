@@ -16,19 +16,61 @@ fn desktop_user_agent() -> String {
     )
 }
 
+const MAX_FETCH_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_DOWNLOAD_FILE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+fn shared_download_client() -> Result<&'static reqwest::blocking::Client, String> {
+    static CLIENT: std::sync::OnceLock<Result<reqwest::blocking::Client, String>> =
+        std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .user_agent(desktop_user_agent())
+                .connect_timeout(std::time::Duration::from_secs(15))
+                .pool_idle_timeout(std::time::Duration::from_secs(90))
+                .build()
+                .map_err(|e| format!("HTTP 客户端失败：{e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub fn fetch_text(url: &str, timeout_secs: u64) -> Result<String, String> {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(desktop_user_agent())
-        .timeout(std::time::Duration::from_secs(timeout_secs.max(5)))
-        .build()
-        .map_err(|e| format!("HTTP 客户端失败：{e}"))?;
-    let resp = client
-        .get(url)
-        .send()
-        .map_err(|e| format!("请求失败：{e}"))?
-        .error_for_status()
-        .map_err(|e| format!("请求失败：{e}"))?;
-    resp.text().map_err(|e| format!("读取响应失败：{e}"))
+    let client = shared_download_client()?;
+    let timeout = std::time::Duration::from_secs(timeout_secs.max(5));
+    let mut last_err = String::new();
+    for attempt in 0..2 {
+        let send_res = client.get(url).timeout(timeout).send();
+        match send_res {
+            Ok(resp) => {
+                let status = resp.status();
+                if status.is_server_error() && attempt == 0 {
+                    last_err = format!("请求失败：HTTP {}", status.as_u16());
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    continue;
+                }
+                if !status.is_success() {
+                    return Err(format!("请求失败：HTTP {}", status.as_u16()));
+                }
+                let mut bytes = Vec::new();
+                resp.take(MAX_FETCH_TEXT_BYTES + 1)
+                    .read_to_end(&mut bytes)
+                    .map_err(|e| format!("读取响应失败：{e}"))?;
+                if bytes.len() as u64 > MAX_FETCH_TEXT_BYTES {
+                    return Err("响应体积超出安全上限（2 MiB）".to_string());
+                }
+                return String::from_utf8(bytes).map_err(|e| format!("响应不是有效 UTF-8：{e}"));
+            }
+            Err(e) => {
+                last_err = format!("请求失败：{}", e.without_url());
+                if attempt == 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(350));
+                    continue;
+                }
+            }
+        }
+    }
+    Err(last_err)
 }
 
 pub fn download_file_with_progress<F>(
@@ -40,12 +82,8 @@ pub fn download_file_with_progress<F>(
 where
     F: FnMut(u64, u64),
 {
-    let client = reqwest::blocking::Client::builder()
-        .user_agent(desktop_user_agent())
-        .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(timeout_secs.max(15)))
-        .build()
-        .map_err(|e| format!("HTTP 客户端失败：{e}"))?;
+    let client = shared_download_client()?;
+    let timeout = std::time::Duration::from_secs(timeout_secs.max(15));
     if let Some(parent) = dest.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
@@ -55,9 +93,10 @@ where
     let mut resp = if existing_len > 0 {
         let r = client
             .get(url)
+            .timeout(timeout)
             .header(reqwest::header::RANGE, format!("bytes={existing_len}-"))
             .send()
-            .map_err(|e| format!("下载失败：{e}"))?;
+            .map_err(|e| format!("下载失败：{}", e.without_url()))?;
         let bad_partial = r.status() == reqwest::StatusCode::PARTIAL_CONTENT
             && !r
                 .headers()
@@ -68,20 +107,23 @@ where
             let _ = fs::remove_file(dest);
             client
                 .get(url)
+                .timeout(timeout)
                 .send()
-                .map_err(|e| format!("下载失败：{e}"))?
+                .map_err(|e| format!("下载失败：{}", e.without_url()))?
                 .error_for_status()
-                .map_err(|e| format!("下载失败：{e}"))?
+                .map_err(|e| format!("下载失败：{}", e.without_url()))?
         } else {
-            r.error_for_status().map_err(|e| format!("下载失败：{e}"))?
+            r.error_for_status()
+                .map_err(|e| format!("下载失败：{}", e.without_url()))?
         }
     } else {
         client
             .get(url)
+            .timeout(timeout)
             .send()
-            .map_err(|e| format!("下载失败：{e}"))?
+            .map_err(|e| format!("下载失败：{}", e.without_url()))?
             .error_for_status()
-            .map_err(|e| format!("下载失败：{e}"))?
+            .map_err(|e| format!("下载失败：{}", e.without_url()))?
     };
 
     let resuming = existing_len > 0 && resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
@@ -117,6 +159,9 @@ where
         file.write_all(&buf[..n])
             .map_err(|e| format!("写入失败：{e}"))?;
         loaded += n as u64;
+        if loaded > MAX_DOWNLOAD_FILE_BYTES {
+            return Err("下载文件体积超出安全上限".to_string());
+        }
         if loaded == 0 || loaded.saturating_sub(last_emit) >= 256 * 1024 {
             last_emit = loaded;
             on_progress(loaded, total);
@@ -147,6 +192,60 @@ pub fn verify_sha256(path: &Path, expect_hex: &str) -> Result<(), String> {
 
 static ATOMIC_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// Cross-platform atomic file replacement: renames `src` over `dst`, handling
+/// Windows `ERROR_ALREADY_EXISTS` by removing `dst` before retrying.
+pub(crate) fn replace_file_atomic(src: &Path, dst: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    if let Err(err) = fs::rename(src, dst) {
+        if dst.exists() {
+            let _ = fs::remove_file(dst);
+            if let Err(err2) = fs::rename(src, dst) {
+                return Err(format!("原子替换文件失败：{err2}"));
+            }
+            return Ok(());
+        }
+        return Err(format!("原子替换文件失败：{err}"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    if let Err(err) = fs::rename(src, dst) {
+        return Err(format!("原子替换文件失败：{err}"));
+    }
+    Ok(())
+}
+
+/// Atomically writes secret bytes to `path`, creating the temporary file with
+/// owner-only `0o600` permissions on Unix so secrets are never world-readable.
+pub fn atomic_write_secret_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let seq = ATOMIC_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fname = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+    let tmp = path.with_file_name(format!(".{fname}.tmp.{}.{seq}", std::process::id()));
+    let write_res = (|| -> std::io::Result<()> {
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o600);
+        }
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        Ok(())
+    })();
+    if let Err(e) = write_res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("写入临时凭据文件失败：{e}"));
+    }
+    if let Err(err) = replace_file_atomic(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(err);
+    }
+    Ok(())
+}
+
 /// Atomically writes `data` to `path` via a same-directory temporary file,
 /// `sync_all`, and cross-platform `rename`.
 pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -166,23 +265,9 @@ pub fn atomic_write_bytes(path: &Path, data: &[u8]) -> Result<(), String> {
         let _ = fs::remove_file(&tmp);
         return Err(format!("写入临时文件失败：{e}"));
     }
-    #[cfg(target_os = "windows")]
-    if let Err(err) = fs::rename(&tmp, path) {
-        if path.exists() {
-            let _ = fs::remove_file(path);
-            if let Err(err2) = fs::rename(&tmp, path) {
-                let _ = fs::remove_file(&tmp);
-                return Err(format!("原子替换文件失败：{err2}"));
-            }
-            return Ok(());
-        }
+    if let Err(err) = replace_file_atomic(&tmp, path) {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("原子替换文件失败：{err}"));
-    }
-    #[cfg(not(target_os = "windows"))]
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("原子替换文件失败：{err}"));
+        return Err(err);
     }
     Ok(())
 }

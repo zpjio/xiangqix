@@ -19,7 +19,8 @@ import {
 } from './moveTree';
 import { createInitialPieces, formatChineseMoveNotation, parseFenToPieces } from './xiangqiRules';
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
-import type { MoveRecord, Piece } from '../types/xiangqi';
+import { searchLibraryByPosition } from './positionSearch';
+import type { LibraryGameItem, MoveRecord, Piece } from '../types/xiangqi';
 
 function makeRecord(
   pieces: Piece[],
@@ -218,5 +219,41 @@ describe('moveTree root comment, PGN eval tags, PV insertion, truncation, and mi
     expect(main[0]?.move?.mateIn).toBeUndefined();
     expect(main[0]?.move?.comment).toBeUndefined();
     expect(main[0]?.move?.motifs).toBeUndefined();
+  });
+
+  it('parsePgnTextToMoveTreeSession caps deep variation nesting and rejects >2MB PGN', () => {
+    const deepNested = `${'('.repeat(100)}1. 炮二平五${')'.repeat(100)}`;
+    const res = parsePgnTextToMoveTreeSession(deepNested);
+    expect(res).not.toBeNull();
+    expect(Object.keys(res!.moveTree.nodes).length).toBeLessThanOrEqual(5001);
+
+    const oversized = '1. 炮二平五 '.repeat(300_000);
+    expect(parsePgnTextToMoveTreeSession(oversized)).toBeNull();
+  });
+
+  it('searchLibraryByPosition matches board positions with consistent position keys', () => {
+    const start = createInitialPieces();
+    const parsed = parsePgnTextToMoveTreeSession('1. 炮二平五 马８进７')!;
+    const game: LibraryGameItem = {
+      id: 'g-pos-1',
+      redPlayer: '红方',
+      blackPlayer: '黑方',
+      event: '测试',
+      date: '2026-12-26',
+      result: '红胜',
+      opening: '中炮局',
+      pliesCount: 2,
+      accuracyRed: 90,
+      accuracyBlack: 85,
+      isFavorite: false,
+      category: 'opening',
+      description: '',
+      baseFen: INITIAL_FEN,
+      moveTree: parsed.moveTree,
+    };
+    const hits = searchLibraryByPosition(start, 'red', [game]);
+    expect(hits.length).toBe(1);
+    expect(hits[0]?.gameId).toBe('g-pos-1');
+    expect(hits[0]?.matchedPly).toBe(0);
   });
 });

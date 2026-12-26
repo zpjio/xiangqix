@@ -35,6 +35,7 @@ fn broadcast_http_client() -> Result<&'static reqwest::blocking::Client, String>
             reqwest::blocking::Client::builder()
                 .connect_timeout(Duration::from_secs(3))
                 .timeout(Duration::from_secs(8))
+                .redirect(reqwest::redirect::Policy::none())
                 .pool_idle_timeout(Duration::from_secs(60))
                 .build()
                 .map_err(|e| format!("初始化直播推送客户端失败：{e}"))
@@ -60,8 +61,10 @@ pub struct BroadcastConfigFile {
     pub endpoint_url: String,
     #[serde(default)]
     pub session_id: i64,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub auth_header: String,
+    #[serde(default)]
+    pub has_auth_header: bool,
     #[serde(default = "default_webhook_template")]
     pub webhook_template: String,
     #[serde(default = "default_debounce_ms")]
@@ -109,6 +112,7 @@ impl Default for BroadcastConfigFile {
             endpoint_url: default_endpoint_url(),
             session_id: 0,
             auth_header: String::new(),
+            has_auth_header: false,
             webhook_template: default_webhook_template(),
             debounce_ms: default_debounce_ms(),
             cooldown_ms: default_cooldown_ms(),
@@ -163,6 +167,7 @@ impl BroadcastConfigFile {
         }
         if let Some(v) = patch.auth_header {
             self.auth_header = v.trim().to_string();
+            self.has_auth_header = !self.auth_header.is_empty();
         }
         if let Some(v) = patch.webhook_template {
             let trimmed = v.trim();
@@ -615,9 +620,7 @@ fn send_external_http(
     if url.is_empty() {
         return Err("请先配置数字人推送接口地址".to_string());
     }
-    if !(url.starts_with("http://") || url.starts_with("https://")) {
-        return Err("数字人推送接口地址必须以 http:// 或 https:// 开头".to_string());
-    }
+    validate_broadcast_endpoint_url(url)?;
     let body = build_external_payload_body(cfg, payload)?;
     let client = broadcast_http_client()?;
     let t0 = Instant::now();
@@ -636,13 +639,16 @@ fn send_external_http(
         if e.is_timeout() {
             "推送数字人接口超时，请检查数字人服务是否运行".to_string()
         } else {
-            format!("无法连接数字人接口：{e}")
+            format!("无法连接数字人接口：{}", e.without_url())
         }
     })?;
     let latency_ms = t0.elapsed().as_millis() as u64;
     let status = resp.status();
     if !status.is_success() {
-        let detail = resp.text().unwrap_or_default();
+        use std::io::Read as _;
+        let mut bytes = Vec::new();
+        let _ = resp.take(16 * 1024).read_to_end(&mut bytes);
+        let detail = String::from_utf8_lossy(&bytes);
         let brief: String = detail.chars().take(140).collect();
         return Err(format!(
             "数字人接口返回 HTTP {}：{}",

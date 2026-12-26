@@ -380,8 +380,14 @@ impl SckStream {
                 xq_sck_display_grab(self.handle, &mut ptr, &mut w, &mut h)
             }
         };
-        if rc == 1 && !ptr.is_null() && w > 0 && h > 0 {
-            let len = (w as usize) * (h as usize) * 4;
+        if rc == 1 && !ptr.is_null() && w > 0 && h > 0 && w <= 16384 && h <= 16384 {
+            let Some(len) = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|px| px.checked_mul(4))
+            else {
+                unsafe { xq_sck_free_buffer(ptr) };
+                return SckGrab::Stopped;
+            };
             let data = unsafe { std::slice::from_raw_parts(ptr, len).to_vec() };
             unsafe { xq_sck_free_buffer(ptr) };
             match RgbaFrame::new(w, h, data) {
@@ -971,7 +977,13 @@ fn cg_image_to_rgba(img: *const c_void) -> Result<RgbaFrame, CaptureError> {
         }
         let len = CFDataGetLength(data_cf.0).max(0) as usize;
         let ptr = CFDataGetBytePtr(data_cf.0);
-        if ptr.is_null() || len < h * bpr {
+        let row_bytes = w
+            .checked_mul(4)
+            .ok_or_else(|| CaptureError::Platform("CGImage row width overflow".into()))?;
+        let needed_bytes = h
+            .checked_mul(bpr)
+            .ok_or_else(|| CaptureError::Platform("CGImage buffer size overflow".into()))?;
+        if ptr.is_null() || bpr < row_bytes || len < needed_bytes || w > 16384 || h > 16384 {
             return Err(CaptureError::Platform("CFData buffer truncated".into()));
         }
         let raw = std::slice::from_raw_parts(ptr, len);
@@ -981,8 +993,10 @@ fn cg_image_to_rgba(img: *const c_void) -> Result<RgbaFrame, CaptureError> {
         let is_little = byte_order == 0x2000 || byte_order == 0;
         let alpha_first = matches!(alpha_info, 2 | 4 | 6);
 
-        let row_bytes = w * 4;
-        let mut rgba = vec![0u8; h * row_bytes];
+        let total_rgba = h
+            .checked_mul(row_bytes)
+            .ok_or_else(|| CaptureError::Platform("CGImage RGBA size overflow".into()))?;
+        let mut rgba = vec![0u8; total_rgba];
         match (is_little, alpha_first) {
             (true, true) => {
                 // Memory bytes: B, G, R, A (32Little + AlphaFirst = ARGB32 in LE)

@@ -824,17 +824,18 @@ fn extract_zip_tablebase(archive_path: &Path, dest_dir: &Path) -> Result<usize, 
         if !safe_single_filename(&name) || !name.to_ascii_lowercase().ends_with(".xqtb") {
             continue;
         }
-        total_bytes = total_bytes.saturating_add(entry.size());
-        if total_bytes > MAX_ZIP_UNCOMPRESSED_BYTES {
+        let remaining = MAX_ZIP_UNCOMPRESSED_BYTES.saturating_sub(total_bytes);
+        if remaining == 0 {
             let _ = fs::remove_dir_all(dest_dir);
             return Err("zip 残局包解压总大小超出 512 MB 限制".into());
         }
         let mut buf = Vec::with_capacity(entry.size().min(16 * 1024 * 1024) as usize);
-        let mut limited = (&mut entry).take(MAX_ZIP_UNCOMPRESSED_BYTES + 1);
+        let mut limited = (&mut entry).take(remaining + 1);
         limited.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-        if buf.len() as u64 > MAX_ZIP_UNCOMPRESSED_BYTES {
+        total_bytes = total_bytes.saturating_add(buf.len() as u64);
+        if total_bytes > MAX_ZIP_UNCOMPRESSED_BYTES {
             let _ = fs::remove_dir_all(dest_dir);
-            return Err("zip 残局包单分片超出体积限制".into());
+            return Err("zip 残局包解压总大小超出 512 MB 限制".into());
         }
         let digest = {
             use sha2::{Digest, Sha256};

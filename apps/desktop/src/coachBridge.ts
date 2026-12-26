@@ -174,7 +174,8 @@ export interface CoachBroadcastConfigDto {
   targetKind: BroadcastTargetKind;
   endpointUrl: string;
   sessionId: number;
-  authHeader: string;
+  authHeader?: string;
+  hasAuthHeader?: boolean;
   webhookTemplate: string;
   debounceMs: number;
   cooldownMs: number;
@@ -455,6 +456,7 @@ export const DEFAULT_BROADCAST_CONFIG: CoachBroadcastConfigDto = {
   endpointUrl: 'http://127.0.0.1:8010/human',
   sessionId: 0,
   authHeader: '',
+  hasAuthHeader: false,
   webhookTemplate: DEFAULT_BROADCAST_WEBHOOK_TEMPLATE,
   debounceMs: 900,
   cooldownMs: 3500,

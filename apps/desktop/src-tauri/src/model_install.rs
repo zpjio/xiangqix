@@ -629,7 +629,7 @@ fn install_model_entry_blocking(
         return Err(e);
     }
 
-    fs::rename(&tmp_path, &final_path).map_err(|e| e.to_string())?;
+    crate::download::replace_file_atomic(&tmp_path, &final_path)?;
 
     let mut lock = load_lock(app)?;
     lock.brand = "xiangqix.com".to_string();
@@ -762,11 +762,15 @@ pub async fn model_install(
 ) -> Result<ModelCatalogItemDto, String> {
     validate_model_id(&model_id)?;
     let guard = acquire_model_install_guard(&model_id)?;
-    let mirror = link_state.get_config(&app)?.advanced.model_mirror_url;
+    let link_state_owned = link_state.inner().clone();
     let app2 = app.clone();
     let id2 = model_id.clone();
-    let dto_res = tauri::async_runtime::spawn_blocking(move || {
+    tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
+        let mirror = link_state_owned
+            .get_config(&app2)?
+            .advanced
+            .model_mirror_url;
         let run = || -> Result<ModelCatalogItemDto, String> {
             emit_progress(&app2, &id2, "manifest", "正在获取并验签模型清单…", 0, 1);
             let manifest = fetch_signed_manifest(mirror.as_deref())?;
@@ -782,16 +786,13 @@ pub async fn model_install(
         let res = run();
         if let Err(ref e) = res {
             emit_progress(&app2, &id2, "error", e, 0, 1);
+        } else {
+            let _ = link_state_owned.reload_active_detector(&app2);
         }
         res
     })
     .await
-    .map_err(|e| format!("模型安装任务失败：{e}"))?;
-
-    if dto_res.is_ok() {
-        let _ = link_state.reload_active_detector(&app);
-    }
-    dto_res
+    .map_err(|e| format!("模型安装任务失败：{e}"))?
 }
 
 #[tauri::command]

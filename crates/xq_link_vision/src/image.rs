@@ -336,7 +336,7 @@ impl GrayImage {
     }
 
     pub fn downsample_stride(&self, stride: u32) -> Self {
-        if stride <= 1 {
+        if stride <= 1 || self.width == 0 || self.height == 0 || self.data.is_empty() {
             return self.clone();
         }
         let nw = (self.width / stride).max(1);

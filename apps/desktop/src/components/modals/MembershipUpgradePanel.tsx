@@ -380,7 +380,11 @@ export const MembershipUpgradePanel: React.FC<MembershipUpgradePanelProps> = ({
                 {order.cashierUrl && (
                   <button
                     type="button"
-                    onClick={() => void openExternalUrl(order.cashierUrl!)}
+                    onClick={() =>
+                      void openExternalUrl(order.cashierUrl!).catch((err) => {
+                        console.warn('[MembershipUpgradePanel] openExternalUrl failed:', err);
+                      })
+                    }
                     className="text-xs xq-text-muted hover:xq-text-primary flex items-center gap-1 cursor-pointer"
                   >
                     <ExternalLink className="w-3.5 h-3.5" />

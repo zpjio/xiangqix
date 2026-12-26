@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -769,14 +769,14 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
       };
     }, []);
 
-    const handleToggleCollapseVar = (nodeId: string) => {
+    const handleToggleCollapseVar = useCallback((nodeId: string) => {
       setCollapsedVarIds((prev) => {
         const next = new Set(prev);
         if (next.has(nodeId)) next.delete(nodeId);
         else next.add(nodeId);
         return next;
       });
-    };
+    }, []);
 
     const mainlineNodes = useMemo(
       () => (moveTree ? getMainlineNodes(moveTree) : []),
@@ -1064,28 +1064,31 @@ export const MoveList: React.FC<MoveListProps> = React.memo(
       };
     }, []);
 
-    const handleOpenMoveContextMenu = (
-      e: React.MouseEvent,
-      info: { move: MoveRecord; nodeId?: string; isVariation: boolean; branchRootId?: string },
-    ) => {
-      if (isFutureMasked) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (onSelectNode && info.nodeId) {
-        onSelectNode(info.nodeId);
-      } else {
-        onSelectPly(info.move.ply, info.isVariation);
-      }
-      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
-      const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
-      const menuW = 188;
-      const menuH = 260;
-      setMoveCtxMenu({
-        x: Math.max(8, Math.min(e.clientX, vw - menuW - 8)),
-        y: Math.max(8, Math.min(e.clientY, vh - menuH - 8)),
-        ...info,
-      });
-    };
+    const handleOpenMoveContextMenu = useCallback(
+      (
+        e: React.MouseEvent,
+        info: { move: MoveRecord; nodeId?: string; isVariation: boolean; branchRootId?: string },
+      ) => {
+        if (isFutureMasked) return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (onSelectNode && info.nodeId) {
+          onSelectNode(info.nodeId);
+        } else {
+          onSelectPly(info.move.ply, info.isVariation);
+        }
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+        const menuW = 188;
+        const menuH = 260;
+        setMoveCtxMenu({
+          x: Math.max(8, Math.min(e.clientX, vw - menuW - 8)),
+          y: Math.max(8, Math.min(e.clientY, vh - menuH - 8)),
+          ...info,
+        });
+      },
+      [isFutureMasked, onSelectNode, onSelectPly],
+    );
 
     const beginEditingNoteFor = (
       targetMove: MoveRecord | null,

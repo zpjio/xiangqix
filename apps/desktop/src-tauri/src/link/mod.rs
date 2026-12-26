@@ -237,14 +237,15 @@ struct PreviewCameraEntry {
     device_index: u32,
     width: u32,
     height: u32,
-    generation: u64,
     last_used: Instant,
     source: Box<dyn FrameSource>,
 }
 
 const PREVIEW_CAMERA_IDLE_TTL: Duration = Duration::from_secs(20);
+const MAX_DATASET_SAMPLES_PER_SESSION: u32 = 500;
+const MAX_JSONL_BYTES: u64 = 4 * 1024 * 1024;
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct LinkState {
     runtime: Arc<Mutex<Option<RunningSession>>>,
     last_snapshot: Arc<Mutex<Option<LastVisionSnapshot>>>,
@@ -252,7 +253,23 @@ pub struct LinkState {
     active_cache_key: Arc<Mutex<Option<String>>>,
     preview_enabled: Arc<AtomicBool>,
     preview_camera: Arc<Mutex<Option<PreviewCameraEntry>>>,
-    preview_camera_gen: Arc<AtomicU64>,
+    preview_reaper_notify: Arc<std::sync::Condvar>,
+    preview_reaper_started: Arc<AtomicBool>,
+}
+
+impl Default for LinkState {
+    fn default() -> Self {
+        Self {
+            runtime: Arc::new(Mutex::new(None)),
+            last_snapshot: Arc::new(Mutex::new(None)),
+            status: Arc::new(Mutex::new(None)),
+            active_cache_key: Arc::new(Mutex::new(None)),
+            preview_enabled: Arc::new(AtomicBool::new(false)),
+            preview_camera: Arc::new(Mutex::new(None)),
+            preview_reaper_notify: Arc::new(std::sync::Condvar::new()),
+            preview_reaper_started: Arc::new(AtomicBool::new(false)),
+        }
+    }
 }
 
 impl LinkState {
@@ -320,31 +337,51 @@ impl LinkState {
         let source_info = source.describe();
         let cf = source.grab().map_err(|e| e.to_string())?;
 
-        let gen = self.preview_camera_gen.fetch_add(1, Ordering::Relaxed) + 1;
         if let Ok(mut g) = self.preview_camera.lock() {
             *g = Some(PreviewCameraEntry {
                 device_index: norm.device_index,
                 width: norm.width,
                 height: norm.height,
-                generation: gen,
                 last_used: Instant::now(),
                 source,
             });
+            self.preview_reaper_notify.notify_one();
         }
-        let slot = Arc::clone(&self.preview_camera);
-        let _ = thread::Builder::new()
-            .name("xq-preview-cam-reaper".to_string())
-            .spawn(move || {
-                thread::sleep(PREVIEW_CAMERA_IDLE_TTL);
-                if let Ok(mut g) = slot.lock() {
-                    let should_drop = g.as_ref().is_some_and(|e| {
-                        e.generation == gen && e.last_used.elapsed() >= PREVIEW_CAMERA_IDLE_TTL
-                    });
-                    if should_drop {
-                        let _ = g.take();
+        if !self.preview_reaper_started.swap(true, Ordering::AcqRel) {
+            let slot = Arc::clone(&self.preview_camera);
+            let cv = Arc::clone(&self.preview_reaper_notify);
+            let _ = thread::Builder::new()
+                .name("xq-preview-cam-reaper".to_string())
+                .spawn(move || {
+                    let Ok(mut guard) = slot.lock() else {
+                        return;
+                    };
+                    loop {
+                        let wait_for = match guard.as_ref() {
+                            None => None,
+                            Some(e) => {
+                                let elapsed = e.last_used.elapsed();
+                                if elapsed >= PREVIEW_CAMERA_IDLE_TTL {
+                                    let _ = guard.take();
+                                    None
+                                } else {
+                                    Some(PREVIEW_CAMERA_IDLE_TTL - elapsed)
+                                }
+                            }
+                        };
+                        guard = match wait_for {
+                            None => match cv.wait(guard) {
+                                Ok(g) => g,
+                                Err(_) => return,
+                            },
+                            Some(dur) => match cv.wait_timeout(guard, dur) {
+                                Ok((g, _)) => g,
+                                Err(_) => return,
+                            },
+                        };
                     }
-                }
-            });
+                });
+        }
         Ok((source_info, cf))
     }
 
@@ -636,7 +673,7 @@ impl LinkState {
         let target_fps = Arc::new(AtomicU8::new(if is_camera { 3 } else { 4 }));
         let slot = Arc::new(LatestFrameSlot::default());
 
-        let (input_tx, input_rx) = crossbeam_channel::unbounded::<Input>();
+        let (input_tx, input_rx) = crossbeam_channel::bounded::<Input>(256);
         let (vision_tx, vision_rx) = crossbeam_channel::unbounded::<VisionControlMsg>();
         let builtin_book = engine_state
             .builtin_book
@@ -756,7 +793,10 @@ impl LinkState {
         }
 
         let dataset_dir = match Self::datasets_dir(&app) {
-            Ok(dir) => dir.join(format!("ds_{ts_slug}")),
+            Ok(dir) => {
+                prune_old_prefixed_dirs(&dir, "ds_", 5);
+                dir.join(format!("ds_{ts_slug}"))
+            }
             Err(e) => {
                 stop_flag.store(true, Ordering::Relaxed);
                 let _ = engine_tx.send(EngineWorkerMsg::Shutdown);
@@ -1944,6 +1984,7 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                                     .vision_tx
                                     .send(VisionControlMsg::ExpectedBoard(Some(fen.clone())));
                                 if sess.config.advanced.export_dataset_opt_in
+                                    && dataset_counter < MAX_DATASET_SAMPLES_PER_SESSION
                                     && (|| {
                                         let mut cur = export_in_flight.load(Ordering::Acquire);
                                         loop {
@@ -2007,12 +2048,16 @@ fn spawn_actor_thread(args: ActorArgs) -> Result<JoinHandle<()>, String> {
                             let _ = args.channel.send(ev);
                         }
                         Effect::PersistGame(draft) => {
-                            if let Err(e) = persist_linked_game(&args.app, &args.games_state, draft)
-                            {
-                                let _ = args.channel.send(LinkEvent::Warning {
-                                    message: format!("保存连线棋谱失败：{e}"),
-                                });
-                            }
+                            let app = args.app.clone();
+                            let games_state = args.games_state.clone();
+                            let channel = args.channel.clone();
+                            tauri::async_runtime::spawn_blocking(move || {
+                                if let Err(e) = persist_linked_game(&app, &games_state, draft) {
+                                    let _ = channel.send(LinkEvent::Warning {
+                                        message: format!("保存连线棋谱失败：{e}"),
+                                    });
+                                }
+                            });
                         }
                         Effect::SaveDiagFrame { reason } => {
                             diag_counter += 1;
@@ -2892,6 +2937,28 @@ pub(crate) fn save_cached_templates(app: &AppHandle, cache_key: &str, bank: &Tem
             *guard = None;
         }
         prune_old_skin_caches(&app_dir, 8);
+        prune_old_skin_caches(&root, 24);
+    }
+}
+
+fn prune_old_prefixed_dirs(root: &Path, prefix: &str, keep: usize) {
+    let Ok(rd) = fs::read_dir(root) else {
+        return;
+    };
+    let mut dirs: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().to_string();
+            name.starts_with(prefix).then(|| (name, e.path()))
+        })
+        .collect();
+    if dirs.len() <= keep {
+        return;
+    }
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in dirs.into_iter().skip(keep) {
+        let _ = fs::remove_dir_all(path);
     }
 }
 
@@ -3053,11 +3120,31 @@ struct JsonlLine<'a> {
 struct JsonlAppender {
     path: PathBuf,
     writer: Option<BufWriter<File>>,
+    bytes_written: u64,
 }
 
 impl JsonlAppender {
     fn new(path: PathBuf) -> Self {
-        Self { path, writer: None }
+        let bytes_written = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+        Self {
+            path,
+            writer: None,
+            bytes_written,
+        }
+    }
+
+    fn rotate_if_needed(&mut self) {
+        if self.bytes_written < MAX_JSONL_BYTES {
+            return;
+        }
+        if let Some(mut w) = self.writer.take() {
+            let _ = w.flush();
+        }
+        let mut rotated = self.path.as_os_str().to_os_string();
+        rotated.push(".1");
+        let rotated_path = PathBuf::from(rotated);
+        let _ = crate::download::replace_file_atomic(&self.path, &rotated_path);
+        self.bytes_written = 0;
     }
 
     fn append(&mut self, ev: &LinkEvent) {
@@ -3067,26 +3154,29 @@ impl JsonlAppender {
         }) else {
             return;
         };
+        self.rotate_if_needed();
         if self.writer.is_none() {
             if let Ok(file) = OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(&self.path)
             {
+                self.bytes_written = file.metadata().map(|m| m.len()).unwrap_or(0);
                 self.writer = Some(BufWriter::new(file));
             }
         }
         if let Some(writer) = self.writer.as_mut() {
-            if writeln!(writer, "{line}").is_ok()
-                && matches!(
+            if writeln!(writer, "{line}").is_ok() {
+                self.bytes_written = self.bytes_written.saturating_add(line.len() as u64 + 1);
+                if matches!(
                     ev,
                     LinkEvent::StateChanged { .. }
                         | LinkEvent::GameOver { .. }
                         | LinkEvent::Warning { .. }
                         | LinkEvent::ResyncSuggested { .. }
-                )
-            {
-                let _ = writer.flush();
+                ) {
+                    let _ = writer.flush();
+                }
             }
         }
     }

@@ -19,8 +19,8 @@ mod window_state;
 
 use app_update::{
     app_check_update, app_download_and_install_update, app_download_update,
-    app_download_update_bundle, app_get_version, app_install_staged_update, app_install_update,
-    app_open_url, app_product_links, PendingAppUpdateState,
+    app_download_update_bundle, app_get_version, app_install_staged_update, app_open_url,
+    app_product_links, PendingAppUpdateState,
 };
 use asset_catalog::{
     asset_catalog_activate, asset_catalog_install, asset_catalog_list, asset_catalog_uninstall,
@@ -50,10 +50,10 @@ use engine_cmd::{
     engine_pick_binary, engine_pick_eval_file, engine_probe_book, engine_review_game_channel,
     engine_review_move, engine_secondary_analyze_channel, engine_secondary_analyze_stream,
     engine_secondary_set_option, engine_secondary_start, engine_secondary_stop, engine_set_config,
-    engine_set_option, engine_set_resource_budget, engine_set_secondary_config,
-    engine_set_secondary_program, engine_start, engine_status, engine_stop, engine_use_builtin,
-    parity_thinktype_help, pgn_export, pgn_parse, rules_apply_move, rules_legal_moves,
-    rules_replay, rules_replay_all, rules_start_fen, rules_tactical_threats, EngineState,
+    engine_set_option, engine_set_resource_budget, engine_set_secondary_config, engine_start,
+    engine_status, engine_stop, engine_use_builtin, parity_thinktype_help, pgn_export, pgn_parse,
+    rules_apply_move, rules_legal_moves, rules_replay, rules_replay_all, rules_start_fen,
+    rules_tactical_threats, EngineState,
 };
 use engine_install::{engine_import_archive, engine_install_status, engine_open_guide_page};
 use games_cmd::{
@@ -256,7 +256,7 @@ pub fn run() {
                         .unwrap_or(false)
                     {
                         let rotated = path.with_extension("log.old");
-                        let _ = std::fs::rename(path, rotated);
+                        let _ = crate::download::replace_file_atomic(path, &rotated);
                     }
                     if let Ok(mut file) = std::fs::OpenOptions::new()
                         .create(true)
@@ -312,7 +312,6 @@ pub fn run() {
             app_open_url,
             app_check_update,
             app_download_update,
-            app_install_update,
             app_download_update_bundle,
             app_install_staged_update,
             app_download_and_install_update,
@@ -342,7 +341,6 @@ pub fn run() {
             engine_open_guide_page,
             engine_stop,
             engine_new_game,
-            engine_set_secondary_program,
             engine_secondary_start,
             engine_secondary_set_option,
             engine_secondary_analyze_stream,

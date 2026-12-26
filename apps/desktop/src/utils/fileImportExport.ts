@@ -1,7 +1,6 @@
 import { INITIAL_FEN } from '../constants/xiangqiConstants';
 import {
   Camp,
-  CompactMoveTree,
   GameMetadata,
   LibraryBackupBundle,
   LibraryBackupImportStrategy,
@@ -14,12 +13,14 @@ import {
   PieceType,
 } from '../types/xiangqi';
 import {
-  appendOrSelectMoveInTree,
+  appendOrSelectMoveInTreeMutable,
   cloneAnnotations,
   createEmptyMoveTree,
   getMainlineMoves,
   getMainlineNodes,
+  MAX_IMPORT_TREE_NODES,
   parsePgnTextToMoveTreeSession,
+  sanitizeCompactMoveTree,
   serializeMoveTreeToCompact,
 } from './moveTree';
 import {
@@ -388,9 +389,12 @@ export function parseXqfBufferToSession(
         piecesSnapshot: nextPieces.map((p) => ({ ...p })),
       };
 
+      if (parsedNodesCount >= MAX_IMPORT_TREE_NODES) {
+        warning = `XQF 棋谱节点过多，已安全截断至前 ${MAX_IMPORT_TREE_NODES} 步。`;
+        break;
+      }
       tree.activeNodeId = frame.parentId;
-      const added = appendOrSelectMoveInTree(tree, moveRec);
-      tree.nodes = added.tree.nodes;
+      const added = appendOrSelectMoveInTreeMutable(tree, moveRec);
       parsedNodesCount++;
 
       const nextTurn: Camp = moving.camp === 'red' ? 'black' : 'red';
@@ -479,28 +483,6 @@ export function downloadLibraryBackupJson(
   link.click();
   document.body.removeChild(link);
   window.setTimeout(() => URL.revokeObjectURL(url), 1200);
-}
-
-function sanitizeCompactMoveTree(raw: unknown): CompactMoveTree | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const candidate = raw as Partial<CompactMoveTree>;
-  if (typeof candidate.rootId !== 'string' || !Array.isArray(candidate.rootChildrenIds)) {
-    return undefined;
-  }
-  if (!candidate.nodes || typeof candidate.nodes !== 'object') {
-    return undefined;
-  }
-  return {
-    rootId: candidate.rootId,
-    rootChildrenIds: candidate.rootChildrenIds.filter((id): id is string => typeof id === 'string'),
-    ...(candidate.rootAnnotations
-      ? { rootAnnotations: cloneAnnotations(candidate.rootAnnotations) }
-      : {}),
-    nodes: candidate.nodes,
-    ...(typeof candidate.activeNodeId === 'string'
-      ? { activeNodeId: candidate.activeNodeId }
-      : {}),
-  };
 }
 
 function sanitizeImportedLibraryItem(raw: unknown): LibraryGameItem | null {
@@ -697,6 +679,10 @@ function sanitizeImportedMistakeCard(raw: unknown): MistakeCardItem | null {
   };
 }
 
+const MAX_BACKUP_GAMES = 10_000;
+const MAX_BACKUP_FOLDERS = 500;
+const MAX_BACKUP_MISTAKE_CARDS = 5_000;
+
 export function parseLibraryBackupText(jsonText: string): {
   games: LibraryGameItem[];
   folders?: LibraryFolder[];
@@ -714,17 +700,20 @@ export function parseLibraryBackupText(jsonText: string): {
       return { games: [], error: 'JSON 备份格式无效：未找到棋谱列表字段。' };
     }
     const clean = rawList
+      .slice(0, MAX_BACKUP_GAMES)
       .map(sanitizeImportedLibraryItem)
       .filter((x): x is LibraryGameItem => x !== null);
     const cleanFolders =
       !Array.isArray(parsed) && parsed && Array.isArray(parsed.folders)
         ? parsed.folders
+            .slice(0, MAX_BACKUP_FOLDERS)
             .map(sanitizeImportedFolder)
             .filter((x): x is LibraryFolder => x !== null)
         : undefined;
     const cleanMistakeCards =
       !Array.isArray(parsed) && parsed && Array.isArray(parsed.mistakeCards)
         ? parsed.mistakeCards
+            .slice(0, MAX_BACKUP_MISTAKE_CARDS)
             .map(sanitizeImportedMistakeCard)
             .filter((x): x is MistakeCardItem => x !== null)
         : undefined;

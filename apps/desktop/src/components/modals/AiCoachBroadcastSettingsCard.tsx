@@ -53,7 +53,8 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   const [targetKind, setTargetKind] = useState<BroadcastTargetKind>(b.targetKind);
   const [endpointUrl, setEndpointUrl] = useState<string>(b.endpointUrl);
   const [sessionIdDraft, setSessionIdDraft] = useState<string>(String(b.sessionId));
-  const [authHeader, setAuthHeader] = useState<string>(b.authHeader);
+  const [authHeader, setAuthHeader] = useState<string>('');
+  const [clearAuthHeader, setClearAuthHeader] = useState<boolean>(false);
   const [webhookTemplate, setWebhookTemplate] = useState<string>(
     b.webhookTemplate || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE,
   );
@@ -75,7 +76,8 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
     setTargetKind(b.targetKind);
     setEndpointUrl(b.endpointUrl);
     setSessionIdDraft(String(b.sessionId));
-    setAuthHeader(b.authHeader);
+    setAuthHeader('');
+    setClearAuthHeader(false);
     setWebhookTemplate(b.webhookTemplate || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE);
     setAutoNarrate(b.autoNarrate);
     setTriggerMode(b.triggerMode);
@@ -88,11 +90,10 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
   const buildDraftPatch = (): Partial<CoachBroadcastConfigDto> => {
     const parsedSession = Number.parseInt(sessionIdDraft, 10);
     const parsedDelta = Number.parseInt(minDeltaDraft, 10);
-    return {
+    const patch: Partial<CoachBroadcastConfigDto> = {
       targetKind,
       endpointUrl: endpointUrl.trim(),
       sessionId: Number.isFinite(parsedSession) ? parsedSession : 0,
-      authHeader: authHeader.trim(),
       webhookTemplate: webhookTemplate.trim() || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE,
       autoNarrate,
       triggerMode,
@@ -102,13 +103,20 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
       interruptOnNewMove,
       minEvalDeltaCp: Number.isFinite(parsedDelta) ? parsedDelta : 100,
     };
+    if (clearAuthHeader) {
+      patch.authHeader = '';
+    } else if (authHeader.trim()) {
+      patch.authHeader = authHeader.trim();
+    }
+    return patch;
   };
 
   const hasUnsavedChanges =
     targetKind !== b.targetKind ||
     endpointUrl.trim() !== b.endpointUrl.trim() ||
     String(b.sessionId) !== sessionIdDraft.trim() ||
-    authHeader.trim() !== b.authHeader.trim() ||
+    authHeader.trim().length > 0 ||
+    clearAuthHeader ||
     (webhookTemplate.trim() || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE) !==
       (b.webhookTemplate || DEFAULT_BROADCAST_WEBHOOK_TEMPLATE) ||
     autoNarrate !== b.autoNarrate ||
@@ -532,14 +540,35 @@ export const AiCoachBroadcastSettingsCard: React.FC<AiCoachBroadcastSettingsCard
                 {targetKind === 'generic-webhook' && (
                   <div className="space-y-2 pt-1 border-t xq-border">
                     <div className="space-y-1">
-                      <label className="block font-medium xq-text-secondary">
-                        Authorization（可选）
-                      </label>
+                      <div className="flex items-center justify-between gap-2">
+                        <label className="block font-medium xq-text-secondary">
+                          Authorization（可选）
+                        </label>
+                        {b.hasAuthHeader && !clearAuthHeader && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAuthHeader('');
+                              setClearAuthHeader(true);
+                            }}
+                            className="text-[11px] xq-text-muted hover:text-[var(--xq-accent-crimson)] cursor-pointer"
+                          >
+                            清除已保存密钥
+                          </button>
+                        )}
+                      </div>
                       <input
                         type="password"
                         value={authHeader}
-                        onChange={(e) => setAuthHeader(e.target.value)}
-                        placeholder="Bearer xxx"
+                        onChange={(e) => {
+                          setAuthHeader(e.target.value);
+                          if (e.target.value.trim()) setClearAuthHeader(false);
+                        }}
+                        placeholder={
+                          b.hasAuthHeader && !clearAuthHeader
+                            ? '已保存在系统钥匙串（留空保持不变）'
+                            : 'Bearer xxx'
+                        }
                         className="w-full px-2 py-1 rounded border xq-border bg-[var(--xq-bg-canvas)] font-mono-tabular xq-text-primary"
                       />
                     </div>

@@ -474,7 +474,9 @@ export const InboxModal: React.FC<InboxModalProps> = ({
           onClick={(e) => {
             e.stopPropagation();
             void handleMarkOneRead(msg);
-            void openExternalUrl(target);
+            void openExternalUrl(target).catch((err) => {
+              console.warn('[InboxModal] openExternalUrl failed:', err);
+            });
           }}
           className="px-3 py-1 rounded-md xq-btn-secondary text-xs font-medium flex items-center gap-1 cursor-pointer"
         >

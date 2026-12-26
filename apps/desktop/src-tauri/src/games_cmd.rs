@@ -94,12 +94,31 @@ pub async fn games_get(
         .map_err(|e| format!("读取棋谱任务失败：{e}"))?
 }
 
+const MAX_GAME_FIELD_BYTES: usize = 4 * 1024 * 1024;
+const MAX_GAME_MOVES_LEN: usize = 2000;
+const MAX_UPSERT_BATCH_GAMES: usize = 500;
+const MAX_EXPORT_PGN_IDS: usize = 5000;
+
+fn validate_game_upsert_bounds(game: &GameUpsert) -> Result<(), String> {
+    if game.moves_uci.len() > MAX_GAME_MOVES_LEN {
+        return Err(format!("棋谱步数超出上限（{MAX_GAME_MOVES_LEN}）"));
+    }
+    if game.tree_json.as_deref().map(str::len).unwrap_or(0) > MAX_GAME_FIELD_BYTES {
+        return Err("变着树数据超出安全上限（4 MiB）".to_string());
+    }
+    if game.review_json.as_deref().map(str::len).unwrap_or(0) > MAX_GAME_FIELD_BYTES {
+        return Err("复盘报告数据超出安全上限（4 MiB）".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn games_upsert(
     app: AppHandle,
     state: State<'_, GamesState>,
     game: GameUpsert,
 ) -> Result<GameRecord, String> {
+    validate_game_upsert_bounds(&game)?;
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.upsert_game(game)))
         .await
@@ -112,6 +131,14 @@ pub async fn games_upsert_batch(
     state: State<'_, GamesState>,
     games: Vec<GameUpsert>,
 ) -> Result<Vec<GameRecord>, String> {
+    if games.len() > MAX_UPSERT_BATCH_GAMES {
+        return Err(format!(
+            "单次批量保存对局数超出上限（{MAX_UPSERT_BATCH_GAMES}）"
+        ));
+    }
+    for game in &games {
+        validate_game_upsert_bounds(game)?;
+    }
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
         with_db(&app, &st, |db| db.upsert_games_batch(games))
@@ -169,6 +196,9 @@ pub async fn games_export_pgn(
     state: State<'_, GamesState>,
     ids: Vec<i64>,
 ) -> Result<String, String> {
+    if ids.len() > MAX_EXPORT_PGN_IDS {
+        return Err(format!("单次导出棋谱数量超出上限（{MAX_EXPORT_PGN_IDS}）"));
+    }
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || with_db(&app, &st, |db| db.export_pgn(&ids)))
         .await
@@ -371,17 +401,17 @@ pub async fn sync_apply_changeset(
     state: State<'_, GamesState>,
     changeset: SyncChangeset,
 ) -> Result<SyncApplySummary, String> {
-    let encoded_len = serde_json::to_vec(&changeset)
-        .map(|v| v.len() as u64)
-        .map_err(|e| format!("同步变更包序列化失败：{e}"))?;
-    if encoded_len > MAX_IMPORT_BYTES {
-        return Err(format!(
-            "同步变更包过大（{encoded_len} 字节），上限为 {} MiB",
-            MAX_IMPORT_BYTES / (1024 * 1024)
-        ));
-    }
     let st = state.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let encoded_len = serde_json::to_vec(&changeset)
+            .map(|v| v.len() as u64)
+            .map_err(|e| format!("同步变更包序列化失败：{e}"))?;
+        if encoded_len > MAX_IMPORT_BYTES {
+            return Err(format!(
+                "同步变更包过大（{encoded_len} 字节），上限为 {} MiB",
+                MAX_IMPORT_BYTES / (1024 * 1024)
+            ));
+        }
         with_db(&app, &st, |db| db.apply_changeset(&changeset))
     })
     .await

@@ -409,7 +409,7 @@ mod platform {
             let mut h = 0u32;
             let rc =
                 unsafe { xq_win_camera_grab(self.handle, timeout_ms, &mut ptr, &mut w, &mut h) };
-            if rc != 0 || ptr.is_null() || w == 0 || h == 0 {
+            if rc != 0 || ptr.is_null() || w == 0 || h == 0 || w > 16384 || h > 16384 {
                 if !ptr.is_null() {
                     unsafe { xq_win_camera_free_buf(ptr) };
                 }
@@ -417,7 +417,13 @@ mod platform {
                     "读取摄像头画面超时，请确认设备未被其他程序占用".into(),
                 ));
             }
-            let len = (w as usize) * (h as usize) * 4;
+            let Some(len) = (w as usize)
+                .checked_mul(h as usize)
+                .and_then(|px| px.checked_mul(4))
+            else {
+                unsafe { xq_win_camera_free_buf(ptr) };
+                return Err(CaptureError::Platform("摄像头画面尺寸异常".into()));
+            };
             let data = unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec();
             unsafe { xq_win_camera_free_buf(ptr) };
             Ok(RgbaFrame {

@@ -100,8 +100,14 @@ pub fn verify_lease_with_key(
     let claims: EntitlementLeaseClaims =
         serde_json::from_slice(&claims_bytes).map_err(|_| "权益凭证载荷解析失败".to_string())?;
 
+    if claims.iss != "xiangqix-server" {
+        return Err("权益凭证签发方不受信任".to_string());
+    }
     if claims.exp <= now_sec {
         return Err("权益凭证已过期，请联网刷新会员状态".to_string());
+    }
+    if now_sec.saturating_add(86_400) < claims.iat {
+        return Err("系统时间异常落后于权益签发时间，请校准时间后重试".to_string());
     }
     if let Some(uid) = expected_user_id {
         if !uid.trim().is_empty() && !claims.sub.eq_ignore_ascii_case(uid.trim()) {
@@ -252,5 +258,12 @@ mod tests {
         assert!(
             verify_lease_with_key(&vk, &parts.join("."), Some("user-123"), 1_700_000_100).is_err()
         );
+        // Untrusted issuer rejected
+        let mut bad_iss = claims.clone();
+        bad_iss.iss = "evil-issuer".to_string();
+        let bad_iss_tok = make_token(&sk, "XQ-ENT", &bad_iss);
+        assert!(verify_lease_with_key(&vk, &bad_iss_tok, Some("user-123"), 1_700_000_100).is_err());
+        // Large backward clock skew rejected (>24h before iat)
+        assert!(verify_lease_with_key(&vk, &tok, Some("user-123"), claims.iat - 90_000).is_err());
     }
 }

@@ -308,8 +308,14 @@ fn probe_install(dir: &Path) -> Option<(PathBuf, Option<PathBuf>)> {
 }
 
 #[tauri::command]
-pub fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, String> {
-    let imported = install_dir(&app)?;
+pub async fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || engine_install_status_blocking(&app))
+        .await
+        .map_err(|e| format!("读取引擎安装状态失败：{e}"))?
+}
+
+fn engine_install_status_blocking(app: &AppHandle) -> Result<EngineInstallStatus, String> {
+    let imported = install_dir(app)?;
     if let Some((bin, nnue)) = probe_install(&imported) {
         return Ok(EngineInstallStatus {
             tag: IMPORTED_DIR_NAME.to_string(),
@@ -321,7 +327,7 @@ pub fn engine_install_status(app: AppHandle) -> Result<EngineInstallStatus, Stri
     }
 
     // Backward compatibility: probe pre-existing subdirectories under `engines/`.
-    let root = engines_root(&app)?;
+    let root = engines_root(app)?;
     if root.is_dir() {
         let mut subdirs: Vec<PathBuf> = fs::read_dir(&root)
             .map_err(|e| e.to_string())?
@@ -403,6 +409,8 @@ fn ensure_no_symlink_under(root: &Path, target: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_ARCHIVE_FILES: usize = 2048;
+
 fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("清理旧目录失败：{e}"))?;
@@ -411,7 +419,14 @@ fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
     let out_root = out_dir.canonicalize().map_err(|e| e.to_string())?;
 
     let mut extracted: u64 = 0;
+    let mut entry_count: usize = 0;
     sevenz_rust::decompress_file_with_extract_fn(archive, &out_root, |entry, reader, _dest| {
+        entry_count += 1;
+        if entry_count > MAX_ARCHIVE_FILES {
+            return Err(sevenz_rust::Error::other(format!(
+                "压缩包文件数超过上限（{MAX_ARCHIVE_FILES}）"
+            )));
+        }
         let rel = sanitize_7z_relative_path(entry.name()).map_err(sevenz_rust::Error::other)?;
         let safe_dest = out_root.join(&rel);
         ensure_no_symlink_under(&out_root, &safe_dest).map_err(sevenz_rust::Error::other)?;
@@ -465,6 +480,9 @@ fn extract_7z(archive: &Path, out_dir: &Path) -> Result<(), String> {
 fn extract_zip(archive: &Path, out_dir: &Path) -> Result<(), String> {
     let file = File::open(archive).map_err(|e| format!("打开 zip 文件失败：{e}"))?;
     let mut zip = ZipArchive::new(file).map_err(|e| format!("解析 zip 失败：{e}"))?;
+    if zip.len() > MAX_ARCHIVE_FILES {
+        return Err(format!("压缩包文件数超过上限（{MAX_ARCHIVE_FILES}）"));
+    }
 
     if out_dir.exists() {
         fs::remove_dir_all(out_dir).map_err(|e| format!("清理旧目录失败：{e}"))?;

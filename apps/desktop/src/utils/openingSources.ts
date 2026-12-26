@@ -1,4 +1,5 @@
-import { INITIAL_FEN } from '../constants/xiangqiConstants';
+import { DEFAULT_CLOUD_BOOK_ENDPOINT, INITIAL_FEN } from '../constants/xiangqiConstants';
+export { DEFAULT_CLOUD_BOOK_ENDPOINT };
 import type { OpeningMoveStatDto } from '../engineBridge';
 import { cloudQuery } from '../engineBridge';
 import { parseUciMove } from '../fenAdapter';
@@ -32,8 +33,6 @@ const mirrorPosHorizontally = (pos: Position): Position => ({
   row: pos.row,
   col: 8 - pos.col,
 });
-
-export const DEFAULT_CLOUD_BOOK_ENDPOINT = 'https://www.chessdb.cn/chessdb.php';
 
 export function iccsToMoveCoords(
   iccs: string
@@ -747,6 +746,7 @@ export function parseExternalOpeningBookBuffer(
 }
 
 const SUPPORTED_OPENING_BOOK_EXT_RE = /\.(bin|obk)$/i;
+const MAX_EXTERNAL_BOOK_BYTES = 20 * 1024 * 1024;
 
 export async function parseExternalOpeningBookFile(
   file: File
@@ -754,6 +754,11 @@ export async function parseExternalOpeningBookFile(
   if (!SUPPORTED_OPENING_BOOK_EXT_RE.test(file.name)) {
     return {
       error: `不支持的开局库格式「${file.name}」，请选择 .bin 或 .obk 文件。`,
+    };
+  }
+  if (file.size > MAX_EXTERNAL_BOOK_BYTES) {
+    return {
+      error: `开局库文件过大（${(file.size / (1024 * 1024)).toFixed(1)} MB），为避免界面卡顿，当前上限为 20 MB。`,
     };
   }
   const buf = await file.arrayBuffer();
@@ -960,6 +965,23 @@ export async function queryCloudOpeningBook(params: {
       status: 'error',
       moves: [],
       message: '未配置有效的云库查询地址。',
+    };
+  }
+  try {
+    const parsedEndpoint = new URL(baseEndpoint);
+    const isDefaultEndpoint = baseEndpoint === DEFAULT_CLOUD_BOOK_ENDPOINT;
+    if (parsedEndpoint.protocol !== 'https:' && !(isDefaultEndpoint && parsedEndpoint.protocol === 'http:')) {
+      return {
+        status: 'error',
+        moves: [],
+        message: '自定义云库地址仅支持 HTTPS 协议。',
+      };
+    }
+  } catch {
+    return {
+      status: 'error',
+      moves: [],
+      message: '云库查询地址格式无效。',
     };
   }
 

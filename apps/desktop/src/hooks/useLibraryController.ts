@@ -42,7 +42,6 @@ import type {
   PositionSearchHit,
   WorkspaceMode,
 } from '../types/xiangqi';
-import { downloadLibraryBackupJson, parseImportedGameFile } from '../utils/fileImportExport';
 import {
   gameRecordToLibraryItem,
   gameSummaryToLibraryItem,
@@ -612,6 +611,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
   }> => {
     const cardsSnapshot = getMistakeCards ? getMistakeCards() : readStoredMistakeCards();
     const foldersSnapshot = libraryFolders.filter((f) => f.kind === 'custom');
+    const { downloadLibraryBackupJson } = await import('../utils/fileImportExport');
     if (!isTauriRuntime()) {
       downloadLibraryBackupJson(libraryGames, foldersSnapshot, cardsSnapshot);
       return {
@@ -1839,6 +1839,7 @@ export function useLibraryController(p: UseLibraryControllerParams) {
       dragDepthRef.current = 0;
       setIsRootFileDragging(false);
       const file = e.dataTransfer.files[0];
+      const { parseImportedGameFile } = await import('../utils/fileImportExport');
       const outcome = await parseImportedGameFile(file);
       if (outcome.kind === 'session') {
         handleApplyParsedImportSession(outcome.session);

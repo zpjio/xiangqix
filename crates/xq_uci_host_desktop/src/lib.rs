@@ -48,6 +48,44 @@ fn enqueue_stdout_line(tx: &SyncSender<ReaderMsg>, line: String) -> bool {
     }
 }
 
+const MAX_UCI_LINE_BYTES: usize = 64 * 1024;
+const MAX_COLLECTED_INFOS: usize = 4096;
+
+fn read_line_capped<R: BufRead>(reader: &mut R, out: &mut Vec<u8>) -> std::io::Result<usize> {
+    out.clear();
+    let mut total = 0usize;
+    loop {
+        let buf = reader.fill_buf()?;
+        if buf.is_empty() {
+            return Ok(total);
+        }
+        if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            let room = MAX_UCI_LINE_BYTES.saturating_sub(out.len());
+            if room > 0 {
+                out.extend_from_slice(&buf[..take.min(room)]);
+            }
+            reader.consume(take);
+            total = total.saturating_add(take);
+            return Ok(total);
+        }
+        let len = buf.len();
+        let room = MAX_UCI_LINE_BYTES.saturating_sub(out.len());
+        if room > 0 {
+            out.extend_from_slice(&buf[..len.min(room)]);
+        }
+        reader.consume(len);
+        total = total.saturating_add(len);
+    }
+}
+
+fn push_capped_info(infos: &mut Vec<Info>, info: Info) {
+    if infos.len() >= MAX_COLLECTED_INFOS {
+        infos.drain(..MAX_COLLECTED_INFOS / 2);
+    }
+    infos.push(info);
+}
+
 #[derive(Clone, Debug)]
 pub struct EngineConfig {
     pub program: PathBuf,
@@ -266,12 +304,12 @@ impl EngineHost {
         let stderr_reader = stderr.map(|err_pipe| {
             thread::spawn(move || {
                 let mut buf = BufReader::new(err_pipe);
-                let mut line = String::new();
+                let mut line_bytes = Vec::new();
                 loop {
-                    line.clear();
-                    match buf.read_line(&mut line) {
+                    match read_line_capped(&mut buf, &mut line_bytes) {
                         Ok(0) | Err(_) => break,
                         Ok(_) => {
+                            let line = String::from_utf8_lossy(&line_bytes);
                             let trimmed = line.trim_end_matches(['\r', '\n']).trim().to_string();
                             if !trimmed.is_empty() {
                                 if let Ok(mut ring) = stderr_ring.lock() {
@@ -290,15 +328,15 @@ impl EngineHost {
         let (tx, rx) = mpsc::sync_channel::<ReaderMsg>(STDOUT_CHANNEL_CAP);
         let reader = thread::spawn(move || {
             let mut buf = BufReader::new(stdout);
-            let mut line = String::new();
+            let mut line_bytes = Vec::new();
             loop {
-                line.clear();
-                match buf.read_line(&mut line) {
+                match read_line_capped(&mut buf, &mut line_bytes) {
                     Ok(0) => {
                         let _ = tx.send(ReaderMsg::Exited(None));
                         break;
                     }
                     Ok(_) => {
+                        let line = String::from_utf8_lossy(&line_bytes);
                         let trimmed = line.trim_end_matches(['\r', '\n']).to_string();
                         if !enqueue_stdout_line(&tx, trimmed) {
                             break;
@@ -728,7 +766,7 @@ impl EngineHost {
         let mut infos = Vec::new();
         loop {
             match self.recv_until(deadline, |_| true) {
-                Ok(EngineLine::Info(info)) => infos.push(info),
+                Ok(EngineLine::Info(info)) => push_capped_info(&mut infos, info),
                 Ok(EngineLine::BestMove(bm)) => return Ok((bm, infos)),
                 Ok(_) => {}
                 // The wait budget expired while `go` was still running. Stop the
@@ -751,7 +789,7 @@ impl EngineHost {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             match self.recv_until(deadline, |_| true) {
-                Ok(EngineLine::Info(info)) => infos.push(info),
+                Ok(EngineLine::Info(info)) => push_capped_info(&mut infos, info),
                 Ok(EngineLine::BestMove(bm)) => return Ok((bm, infos)),
                 Ok(_) => {}
                 Err(e) => return Err(e),
@@ -884,11 +922,19 @@ impl EngineHost {
             let _ = child.wait();
         }
         self.rx = None;
-        if let Some(h) = self.reader.take() {
-            let _ = h.join();
-        }
-        if let Some(h) = self.stderr_reader.take() {
-            let _ = h.join();
+        // Wait briefly for reader threads to observe EOF; detach if an external grandchild
+        // inherited stdout/stderr so app shutdown or engine switching can never deadlock.
+        for h in [self.reader.take(), self.stderr_reader.take()]
+            .into_iter()
+            .flatten()
+        {
+            let deadline = Instant::now() + Duration::from_millis(250);
+            while !h.is_finished() && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+            }
+            if h.is_finished() {
+                let _ = h.join();
+            }
         }
     }
 }

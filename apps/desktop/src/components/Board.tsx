@@ -1807,10 +1807,10 @@ export const Board: React.FC<BoardProps> = React.memo(
     } | null>(null);
 
     const suppressNextClickRef = useRef(false);
+    const dragOverlayRef = useRef<HTMLDivElement | null>(null);
+    const dragPosRef = useRef<{ xPct: number; yPct: number }>({ xPct: 0, yPct: 0 });
     const [dragVisual, setDragVisual] = useState<{
       piece: Piece;
-      xPct: number;
-      yPct: number;
       hoverRow: number;
       hoverCol: number;
     } | null>(null);
@@ -1923,13 +1923,24 @@ export const Board: React.FC<BoardProps> = React.memo(
           }
           const coords = getBoardCoordsFromClient(e.clientX, e.clientY);
           if (coords) {
-            setDragVisual({
-              piece: cand.piece,
-              xPct: coords.xPct,
-              yPct: coords.yPct,
-              hoverRow: coords.row,
-              hoverCol: coords.col,
-            });
+            dragPosRef.current = { xPct: coords.xPct, yPct: coords.yPct };
+            const overlayEl = dragOverlayRef.current;
+            if (overlayEl) {
+              overlayEl.style.left = `${coords.xPct}%`;
+              overlayEl.style.top = `${coords.yPct}%`;
+            }
+            setDragVisual((prev) =>
+              prev &&
+              prev.piece.id === cand.piece.id &&
+              prev.hoverRow === coords.row &&
+              prev.hoverCol === coords.col
+                ? prev
+                : {
+                    piece: cand.piece,
+                    hoverRow: coords.row,
+                    hoverCol: coords.col,
+                  }
+            );
           }
         }
       },
@@ -2471,13 +2482,14 @@ export const Board: React.FC<BoardProps> = React.memo(
                 previewUserArrow={previewUserArrow}
               />
 
-              {/* 第四层：拖拽中的悬浮实体棋子（跟随指针零延迟） */}
+              {/* 第四层：拖拽中的悬浮实体棋子（跟随指针零延迟，DOM Ref 驱动避免 60Hz 重渲染） */}
               {dragVisual && (
                 <div
+                  ref={dragOverlayRef}
                   aria-hidden="true"
                   style={{
-                    left: `${dragVisual.xPct}%`,
-                    top: `${dragVisual.yPct}%`,
+                    left: `${dragPosRef.current.xPct}%`,
+                    top: `${dragPosRef.current.yPct}%`,
                     width: '9.4%',
                     height: '8.46%',
                   }}

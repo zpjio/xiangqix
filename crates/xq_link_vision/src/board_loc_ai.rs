@@ -43,8 +43,13 @@ pub fn sigmoid_f32(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
-/// Letterbox RGBA frame into `[1, 3, dim, dim]` NCHW RGB float32 in `[0, 1]` with `114/255` pad.
-pub fn letterbox_frame_nchw(frame: &RgbaFrame, dim: usize) -> (Vec<f32>, f32, f32, f32) {
+/// Letterbox RGBA frame directly into a caller-provided `[3 * dim * dim]` NCHW RGB float32
+/// buffer in `[0, 1]` with `114/255` padding, avoiding per-frame heap allocations.
+pub fn letterbox_frame_nchw_into(
+    frame: &RgbaFrame,
+    dim: usize,
+    tensor: &mut [f32],
+) -> (f32, f32, f32) {
     let scale =
         (dim as f32 / frame.width.max(1) as f32).min(dim as f32 / frame.height.max(1) as f32);
     let rw = ((frame.width as f32 * scale).round() as u32).clamp(1, dim as u32);
@@ -53,7 +58,12 @@ pub fn letterbox_frame_nchw(frame: &RgbaFrame, dim: usize) -> (Vec<f32>, f32, f3
     let pad_y = (dim as u32).saturating_sub(rh) / 2;
 
     let plane = dim * dim;
-    let mut tensor = vec![114.0f32 / 255.0; 3 * plane];
+    let required = 3 * plane;
+    debug_assert!(tensor.len() >= required);
+    if tensor.len() < required {
+        return (scale, pad_x as f32, pad_y as f32);
+    }
+    tensor[..required].fill(114.0f32 / 255.0);
     const INV_255: f32 = 1.0 / 255.0;
 
     if scale < 0.5 && frame.width > 0 && frame.height > 0 {
@@ -129,7 +139,14 @@ pub fn letterbox_frame_nchw(frame: &RgbaFrame, dim: usize) -> (Vec<f32>, f32, f3
             }
         }
     }
-    (tensor, scale, pad_x as f32, pad_y as f32)
+    (scale, pad_x as f32, pad_y as f32)
+}
+
+/// Letterbox RGBA frame into a freshly allocated `[1, 3, dim, dim]` NCHW RGB float32 vector.
+pub fn letterbox_frame_nchw(frame: &RgbaFrame, dim: usize) -> (Vec<f32>, f32, f32, f32) {
+    let mut tensor = vec![0.0f32; 3 * dim * dim];
+    let (scale, pad_x, pad_y) = letterbox_frame_nchw_into(frame, dim, &mut tensor);
+    (tensor, scale, pad_x, pad_y)
 }
 
 /// Repair a single outlier outer corner (e.g., Rook pull on full opening boards)
@@ -284,12 +301,13 @@ fn is_valid_eight_quad(pts: &[(f64, f64); 8], min_span: f64) -> bool {
 #[cfg(feature = "ai")]
 mod tract_loc_impl {
     use std::path::Path;
+    use std::sync::Arc;
 
     use tract_onnx::prelude::*;
 
     use super::{
-        decode_corner_outputs, letterbox_frame_nchw, BoardCornerBackend, BoardCornerPrediction,
-        DEFAULT_BOARD_LOC_INPUT,
+        decode_corner_outputs, letterbox_frame_nchw_into, BoardCornerBackend,
+        BoardCornerPrediction, DEFAULT_BOARD_LOC_INPUT,
     };
     use crate::image::RgbaFrame;
     use crate::VisionError;
@@ -300,6 +318,8 @@ mod tract_loc_impl {
         model_id: String,
         input_dim: usize,
         plan: TractPlan,
+        /// Reusable aligned `[1, 3, dim, dim]` input tensor to avoid per-frame allocations.
+        input_tensor: Arc<Tensor>,
     }
 
     impl TractBoardCornerLocator {
@@ -324,11 +344,16 @@ mod tract_loc_impl {
                 .map_err(|e| VisionError::Detector(format!("optimize loc onnx: {e}")))?
                 .into_runnable()
                 .map_err(|e| VisionError::Detector(format!("runnable loc onnx: {e}")))?;
+            let input_tensor = Arc::new(
+                Tensor::zero::<f32>(&[1, 3, input_dim, input_dim])
+                    .map_err(|e| VisionError::Detector(format!("alloc loc input tensor: {e}")))?,
+            );
 
             Ok(Self {
                 model_id: model_id.into(),
                 input_dim,
                 plan,
+                input_tensor,
             })
         }
     }
@@ -343,13 +368,16 @@ mod tract_loc_impl {
                 return Err(VisionError::InvalidImage("empty frame".into()));
             }
             let dim = self.input_dim;
-            let (data, scale, pad_x, pad_y) = letterbox_frame_nchw(frame, dim);
-            let input = tract_ndarray::Array4::from_shape_vec((1, 3, dim, dim), data)
-                .map_err(|e| VisionError::Detector(e.to_string()))?
-                .into_tensor();
+            let (scale, pad_x, pad_y) = {
+                let tensor = Arc::make_mut(&mut self.input_tensor);
+                let buf = tensor
+                    .as_slice_mut::<f32>()
+                    .map_err(|e| VisionError::Detector(e.to_string()))?;
+                letterbox_frame_nchw_into(frame, dim, buf)
+            };
             let outputs = self
                 .plan
-                .run(tvec!(input.into()))
+                .run(tvec!(TValue::Const(Arc::clone(&self.input_tensor))))
                 .map_err(|e| VisionError::Detector(format!("loc onnx inference: {e}")))?;
             if outputs.len() < 3 {
                 return Err(VisionError::Detector(format!(

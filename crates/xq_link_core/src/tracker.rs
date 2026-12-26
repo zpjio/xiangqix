@@ -536,7 +536,7 @@ impl GameTracker {
                     .format_wxf(ver.expected_mv)
                     .unwrap_or_else(|_| ver.expected_mv.to_uci());
                 self.confirmed = ver.expected_pos.clone();
-                self.history.push(TrackedMove {
+                self.push_history_bounded(TrackedMove {
                     mv: ver.expected_mv,
                     resulting: self.confirmed.clone(),
                     wxf: wxf.clone(),
@@ -1417,7 +1417,7 @@ impl GameTracker {
             let step_by_us = start_pos.side_to_move == our_side;
             let wxf = start_pos.format_wxf(mv).unwrap_or_else(|_| mv.to_uci());
             self.force_resync(start_pos.clone(), our_side, obs.orientation);
-            self.history.push(TrackedMove {
+            self.push_history_bounded(TrackedMove {
                 mv,
                 resulting: next_pos.clone(),
                 wxf: wxf.clone(),
@@ -1470,7 +1470,7 @@ impl GameTracker {
                 return TrackerAction::None;
             }
             let step_fen = cur.to_fen();
-            self.history.push(TrackedMove {
+            self.push_history_bounded(TrackedMove {
                 mv,
                 resulting: cur.clone(),
                 wxf: wxf.clone(),
@@ -1501,6 +1501,15 @@ impl GameTracker {
             by_us: all_by_us,
             confidence: obs.mean_confidence,
         }
+    }
+
+    fn push_history_bounded(&mut self, entry: TrackedMove) {
+        const MAX_HISTORY_PLIES: usize = 1000;
+        if self.history.len() >= MAX_HISTORY_PLIES {
+            let excess = self.history.len() - MAX_HISTORY_PLIES + 1;
+            self.history.drain(..excess);
+        }
+        self.history.push(entry);
     }
 
     /// Count how many times the position reached by playing `mv` from `self.confirmed`

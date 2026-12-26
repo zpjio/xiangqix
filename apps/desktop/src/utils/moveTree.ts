@@ -511,6 +511,231 @@ export function appendOrSelectMoveInTree(
   };
 }
 
+export const MAX_COMPACT_TREE_NODES = 2000;
+export const MAX_IMPORT_TREE_NODES = 5000;
+export const MAX_PGN_VARIATION_DEPTH = 32;
+const MAX_PGN_TEXT_CHARS = 2 * 1024 * 1024;
+
+function isValidBoardCoord(pos: unknown): pos is Position {
+  if (!pos || typeof pos !== 'object') return false;
+  const p = pos as { row?: unknown; col?: unknown };
+  return (
+    typeof p.row === 'number' &&
+    typeof p.col === 'number' &&
+    Number.isInteger(p.row) &&
+    Number.isInteger(p.col) &&
+    p.row >= 0 &&
+    p.row <= 9 &&
+    p.col >= 0 &&
+    p.col <= 8
+  );
+}
+
+const VALID_MOVE_QUALITIES = new Set<MoveQuality>(['妙', '优', '良', '缓', '败']);
+const VALID_MOVE_NAGS = new Set<MoveNag>(['!!', '!', '!?', '?!', '?', '??']);
+
+/**
+ * Deeply validates and bounds an untrusted `CompactMoveTree` (from `#share=` links
+ * or imported JSON backups) against prototype keys, invalid field types, and node-count DoS.
+ */
+export function sanitizeCompactMoveTree(raw: unknown): CompactMoveTree | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const candidate = raw as Partial<CompactMoveTree>;
+  const rootId =
+    typeof candidate.rootId === 'string' && candidate.rootId.trim() && candidate.rootId.length <= 64
+      ? candidate.rootId
+      : MOVE_TREE_ROOT_ID;
+  if (!Array.isArray(candidate.rootChildrenIds)) return undefined;
+  if (!candidate.nodes || typeof candidate.nodes !== 'object') return undefined;
+
+  const rawNodes = candidate.nodes as Record<string, unknown>;
+  const safeNodes: Record<string, CompactMoveTreeNode> = Object.create(null);
+  let kept = 0;
+
+  for (const key of Object.keys(rawNodes)) {
+    if (kept >= MAX_COMPACT_TREE_NODES) break;
+    if (
+      !key ||
+      key.length > 64 ||
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype'
+    ) {
+      continue;
+    }
+    const rawNode = rawNodes[key];
+    if (!rawNode || typeof rawNode !== 'object') continue;
+    const n = rawNode as Partial<CompactMoveTreeNode>;
+    if (!isValidBoardCoord(n.from) || !isValidBoardCoord(n.to)) continue;
+
+    const childrenIds = Array.isArray(n.childrenIds)
+      ? n.childrenIds
+          .filter(
+            (cid): cid is string =>
+              typeof cid === 'string' &&
+              cid.length > 0 &&
+              cid.length <= 64 &&
+              cid !== '__proto__' &&
+              cid !== 'constructor' &&
+              cid !== 'prototype'
+          )
+          .slice(0, 64)
+      : [];
+
+    const motifs = Array.isArray(n.motifs)
+      ? n.motifs
+          .filter(
+            (m): m is NonNullable<CompactMoveTreeNode['motifs']>[number] =>
+              Boolean(
+                m &&
+                  typeof m === 'object' &&
+                  typeof (m as { code?: unknown }).code === 'string' &&
+                  typeof (m as { labelZh?: unknown }).labelZh === 'string' &&
+                  typeof (m as { detailZh?: unknown }).detailZh === 'string' &&
+                  typeof (m as { severity?: unknown }).severity === 'number' &&
+                  Number.isFinite((m as { severity?: unknown }).severity)
+              )
+          )
+          .slice(0, 8)
+          .map((m) => ({
+            code: m.code.slice(0, 32),
+            labelZh: m.labelZh.slice(0, 32),
+            detailZh: m.detailZh.slice(0, 120),
+            severity: m.severity,
+          }))
+      : undefined;
+
+    const parentId =
+      typeof n.parentId === 'string' &&
+      n.parentId.length > 0 &&
+      n.parentId.length <= 64 &&
+      n.parentId !== '__proto__' &&
+      n.parentId !== 'constructor' &&
+      n.parentId !== 'prototype'
+        ? n.parentId
+        : rootId;
+    const ply =
+      typeof n.ply === 'number' && Number.isInteger(n.ply) && n.ply >= 0 && n.ply <= 2000
+        ? n.ply
+        : 0;
+
+    safeNodes[key] = {
+      id: key,
+      parentId,
+      ply,
+      from: { row: n.from.row, col: n.from.col },
+      to: { row: n.to.row, col: n.to.col },
+      childrenIds,
+      ...(typeof n.notation === 'string' && n.notation.trim()
+        ? { notation: n.notation.slice(0, 16) }
+        : {}),
+      ...(typeof n.evalScore === 'number' && Number.isFinite(n.evalScore)
+        ? { evalScore: n.evalScore }
+        : {}),
+      ...(typeof n.mateIn === 'number' && Number.isFinite(n.mateIn) ? { mateIn: n.mateIn } : {}),
+      ...(typeof n.quality === 'string' && VALID_MOVE_QUALITIES.has(n.quality as MoveQuality)
+        ? { quality: n.quality as MoveQuality }
+        : {}),
+      ...(typeof n.nag === 'string' && VALID_MOVE_NAGS.has(n.nag as MoveNag)
+        ? { nag: n.nag as MoveNag }
+        : {}),
+      ...(typeof n.bestAlternative === 'string'
+        ? { bestAlternative: n.bestAlternative.slice(0, 24) }
+        : {}),
+      ...(isValidBoardCoord(n.bestFrom) ? { bestFrom: { row: n.bestFrom.row, col: n.bestFrom.col } } : {}),
+      ...(isValidBoardCoord(n.bestTo) ? { bestTo: { row: n.bestTo.row, col: n.bestTo.col } } : {}),
+      ...(typeof n.comment === 'string' ? { comment: n.comment.slice(0, 1000) } : {}),
+      ...(motifs && motifs.length > 0 ? { motifs } : {}),
+      ...(n.annotations ? { annotations: cloneAnnotations(n.annotations) } : {}),
+    };
+    kept += 1;
+  }
+
+  const rootChildrenIds = candidate.rootChildrenIds
+    .filter(
+      (id): id is string =>
+        typeof id === 'string' &&
+        Object.prototype.hasOwnProperty.call(safeNodes, id)
+    )
+    .slice(0, 64);
+
+  return {
+    rootId,
+    rootChildrenIds,
+    ...(typeof candidate.rootComment === 'string'
+      ? { rootComment: candidate.rootComment.slice(0, 1000) }
+      : {}),
+    ...(candidate.rootAnnotations
+      ? { rootAnnotations: cloneAnnotations(candidate.rootAnnotations) }
+      : {}),
+    nodes: safeNodes,
+    ...(typeof candidate.activeNodeId === 'string' &&
+    (candidate.activeNodeId === rootId ||
+      Object.prototype.hasOwnProperty.call(safeNodes, candidate.activeNodeId))
+      ? { activeNodeId: candidate.activeNodeId }
+      : {}),
+  };
+}
+
+/**
+ * In-place O(1) variant of `appendOrSelectMoveInTree` for batch parsers (PGN / XQF).
+ * Mutates `tree.nodes` and `tree.activeNodeId` directly to avoid O(N²) object cloning.
+ */
+export function appendOrSelectMoveInTreeMutable(
+  tree: MoveTreeState,
+  move: MoveRecord
+): {
+  nodeId: string;
+  isExistingChild: boolean;
+  isNewVariationBranch: boolean;
+} {
+  const parent = tree.nodes[tree.activeNodeId] || tree.nodes[tree.rootId];
+  const nextPly = parent.ply + 1;
+
+  for (const childId of parent.childrenIds) {
+    const child = tree.nodes[childId];
+    if (
+      child &&
+      child.move &&
+      child.move.from.row === move.from.row &&
+      child.move.from.col === move.from.col &&
+      child.move.to.row === move.to.row &&
+      child.move.to.col === move.to.col
+    ) {
+      tree.activeNodeId = child.id;
+      return {
+        nodeId: child.id,
+        isExistingChild: true,
+        isNewVariationBranch: parent.childrenIds[0] !== child.id,
+      };
+    }
+  }
+
+  const newNodeId = generateTreeNodeId(nextPly);
+  const moveWithPly: MoveRecord = {
+    ...move,
+    ply: nextPly,
+    annotations: cloneAnnotations(move.annotations),
+  };
+  const isNewVariationBranch = parent.childrenIds.length > 0;
+  parent.childrenIds.push(newNodeId);
+  tree.nodes[newNodeId] = {
+    id: newNodeId,
+    parentId: parent.id,
+    ply: nextPly,
+    move: moveWithPly,
+    childrenIds: [],
+    annotations: cloneAnnotations(move.annotations),
+  };
+  tree.activeNodeId = newNodeId;
+
+  return {
+    nodeId: newNodeId,
+    isExistingChild: false,
+    isNewVariationBranch,
+  };
+}
+
 export function selectNodeInTree(tree: MoveTreeState, nodeId: string): MoveTreeState {
   if (!tree.nodes[nodeId]) return tree;
   if (tree.activeNodeId === nodeId) return tree;
@@ -1111,19 +1336,24 @@ export function hydrateMoveTreeFromCompact(
   }));
 
   const visited = new Set<string>([rootId]);
+  const rawNodes = compact.nodes;
+  let queueHead = 0;
 
-  while (queue.length > 0) {
-    const { nodeId, parentId, piecesBefore, turnBefore, ply } = queue.shift()!;
+  while (queueHead < queue.length && visited.size <= MAX_COMPACT_TREE_NODES) {
+    const { nodeId, parentId, piecesBefore, turnBefore, ply } = queue[queueHead++]!;
     if (visited.has(nodeId)) continue;
-    const cNode = compact.nodes?.[nodeId];
-    if (!cNode || !cNode.from || !cNode.to) continue;
+    if (!rawNodes || !Object.prototype.hasOwnProperty.call(rawNodes, nodeId)) continue;
+    const cNode = rawNodes[nodeId];
+    if (!cNode || !isValidBoardCoord(cNode.from) || !isValidBoardCoord(cNode.to)) continue;
 
     const moving = getPieceAt(piecesBefore, cNode.from.row, cNode.from.col);
     if (!moving) continue;
 
     const captured = getPieceAt(piecesBefore, cNode.to.row, cNode.to.col);
     const notation =
-      cNode.notation || formatChineseMoveNotation(moving, cNode.from, cNode.to, piecesBefore);
+      (typeof cNode.notation === 'string' && cNode.notation.trim()
+        ? cNode.notation.slice(0, 16)
+        : '') || formatChineseMoveNotation(moving, cNode.from, cNode.to, piecesBefore);
     const nextPieces = piecesBefore
       .filter((p) => !(p.row === cNode.to.row && p.col === cNode.to.col))
       .map((p) =>
@@ -1138,7 +1368,14 @@ export function hydrateMoveTreeFromCompact(
       typeof cNode.mateIn === 'number' && Number.isFinite(cNode.mateIn)
         ? cNode.mateIn
         : undefined;
-    const quality: MoveQuality | undefined = cNode.quality;
+    const quality: MoveQuality | undefined =
+      typeof cNode.quality === 'string' && VALID_MOVE_QUALITIES.has(cNode.quality as MoveQuality)
+        ? (cNode.quality as MoveQuality)
+        : undefined;
+    const nag: MoveNag | undefined =
+      typeof cNode.nag === 'string' && VALID_MOVE_NAGS.has(cNode.nag as MoveNag)
+        ? (cNode.nag as MoveNag)
+        : undefined;
     const ann = cloneAnnotations(cNode.annotations);
 
     const moveRecord: MoveRecord = {
@@ -1151,13 +1388,42 @@ export function hydrateMoveTreeFromCompact(
       ...(evalScore !== undefined ? { evalScore } : {}),
       ...(mateIn !== undefined ? { mateIn } : {}),
       ...(quality ? { quality } : {}),
-      ...(cNode.nag ? { nag: cNode.nag } : {}),
-      ...(cNode.bestAlternative ? { bestAlternative: cNode.bestAlternative } : {}),
-      ...(cNode.bestFrom ? { bestFrom: { ...cNode.bestFrom } } : {}),
-      ...(cNode.bestTo ? { bestTo: { ...cNode.bestTo } } : {}),
-      ...(cNode.comment ? { comment: cNode.comment } : {}),
+      ...(nag ? { nag } : {}),
+      ...(typeof cNode.bestAlternative === 'string' && cNode.bestAlternative
+        ? { bestAlternative: cNode.bestAlternative.slice(0, 24) }
+        : {}),
+      ...(isValidBoardCoord(cNode.bestFrom)
+        ? { bestFrom: { row: cNode.bestFrom.row, col: cNode.bestFrom.col } }
+        : {}),
+      ...(isValidBoardCoord(cNode.bestTo)
+        ? { bestTo: { row: cNode.bestTo.row, col: cNode.bestTo.col } }
+        : {}),
+      ...(typeof cNode.comment === 'string' && cNode.comment
+        ? { comment: cNode.comment.slice(0, 1000) }
+        : {}),
       ...(Array.isArray(cNode.motifs) && cNode.motifs.length > 0
-        ? { motifs: cNode.motifs.map((m) => ({ ...m })) }
+        ? {
+            motifs: cNode.motifs
+              .filter(
+                (m) =>
+                  Boolean(
+                    m &&
+                      typeof m === 'object' &&
+                      typeof m.code === 'string' &&
+                      typeof m.labelZh === 'string' &&
+                      typeof m.detailZh === 'string' &&
+                      typeof m.severity === 'number' &&
+                      Number.isFinite(m.severity)
+                  )
+              )
+              .slice(0, 8)
+              .map((m) => ({
+                code: m.code.slice(0, 32),
+                labelZh: m.labelZh.slice(0, 32),
+                detailZh: m.detailZh.slice(0, 120),
+                severity: m.severity,
+              })),
+          }
         : {}),
       ...(ann ? { annotations: ann } : {}),
       piecesSnapshot: nextPieces.map((p) => ({ ...p })),
@@ -1178,8 +1444,8 @@ export function hydrateMoveTreeFromCompact(
     }
 
     const nextTurn: Camp = (moving.camp || turnBefore) === 'red' ? 'black' : 'red';
-    for (const childId of cNode.childrenIds || []) {
-      if (!visited.has(childId)) {
+    for (const childId of Array.isArray(cNode.childrenIds) ? cNode.childrenIds : []) {
+      if (typeof childId === 'string' && !visited.has(childId)) {
         queue.push({
           nodeId: childId,
           parentId: nodeId,
@@ -1579,7 +1845,7 @@ export function parsePgnTextToMoveTreeSession(
   hasExplicitFen: boolean;
 } | null {
   const trimmed = pgnText.trim();
-  if (!trimmed) return null;
+  if (!trimmed || trimmed.length > MAX_PGN_TEXT_CHARS) return null;
 
   const headerMap: Record<string, string> = {};
   const headerRegex = /\[([A-Za-z0-9_]+)\s+"([^"]*)"\]/g;
@@ -1684,9 +1950,15 @@ export function parsePgnTextToMoveTreeSession(
   };
 
   const stack: BranchCursor[] = [];
+  let createdNodeCount = 0;
+  let skippedDepth = 0;
 
   for (const tok of tokens) {
     if (tok.type === 'lparen') {
+      if (skippedDepth > 0 || stack.length >= MAX_PGN_VARIATION_DEPTH) {
+        skippedDepth += 1;
+        continue;
+      }
       stack.push({
         ...cursor,
         currentPieces: cursor.currentPieces.map((p) => ({ ...p })),
@@ -1719,13 +1991,17 @@ export function parsePgnTextToMoveTreeSession(
     }
 
     if (tok.type === 'rparen') {
+      if (skippedDepth > 0) {
+        skippedDepth -= 1;
+        continue;
+      }
       if (stack.length > 0) {
         cursor = stack.pop()!;
       }
       continue;
     }
 
-    if (cursor.broken) continue;
+    if (skippedDepth > 0 || cursor.broken) continue;
 
     if (tok.type === 'nag') {
       const node = tree.nodes[cursor.nodeId];
@@ -1827,9 +2103,15 @@ export function parsePgnTextToMoveTreeSession(
         piecesSnapshot: nextPieces.map((p) => ({ ...p })),
       };
 
+      if (createdNodeCount >= MAX_IMPORT_TREE_NODES) {
+        cursor.broken = true;
+        continue;
+      }
       tree.activeNodeId = parentId;
-      const appended = appendOrSelectMoveInTree(tree, moveRecord);
-      tree.nodes = appended.tree.nodes;
+      const appended = appendOrSelectMoveInTreeMutable(tree, moveRecord);
+      if (!appended.isExistingChild) {
+        createdNodeCount += 1;
+      }
 
       cursor = {
         nodeId: appended.nodeId,

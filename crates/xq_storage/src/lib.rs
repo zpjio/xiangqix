@@ -15,7 +15,7 @@ pub use cloud_sync::{CloudPackGameInput, CloudPackImportSummary, CloudSyncApplyS
 
 pub const HISTORY_CAP: usize = 50;
 pub const HISTORY_TOMBSTONE_RETENTION_SECS: i64 = 30 * 86_400;
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -378,6 +378,10 @@ impl StorageDb {
             .execute_batch(
                 r#"
                 PRAGMA journal_mode = WAL;
+                PRAGMA busy_timeout = 5000;
+                PRAGMA synchronous = NORMAL;
+                PRAGMA temp_store = MEMORY;
+                PRAGMA cache_size = -16000;
                 PRAGMA foreign_keys = ON;
                 "#,
             )
@@ -599,6 +603,26 @@ impl StorageDb {
                 let _ = self.conn.execute("DELETE FROM game_folder_links", []);
                 self.backfill_folder_links_from_headers()
             })?;
+        }
+
+        if current_ver < 7 {
+            self.conn
+                .execute_batch(
+                    r#"
+                    CREATE INDEX IF NOT EXISTS idx_games_active_list
+                        ON games(source, pinned DESC, updated_at DESC)
+                        WHERE deleted_at IS NULL;
+                    CREATE INDEX IF NOT EXISTS idx_game_folder_links_folder
+                        ON game_folder_links(folder_id, game_id);
+                    CREATE INDEX IF NOT EXISTS idx_folders_sync_dirty
+                        ON folders(sync_dirty, updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_bookmarks_sync_dirty
+                        ON bookmarks(sync_dirty, updated_at DESC);
+                    CREATE INDEX IF NOT EXISTS idx_mistake_cards_sync_dirty
+                        ON mistake_cards(sync_dirty, updated_at DESC);
+                    "#,
+                )
+                .map_err(|e| e.to_string())?;
         }
 
         self.conn
@@ -1647,9 +1671,31 @@ impl StorageDb {
         if ids.is_empty() {
             return Err("未选择对局".into());
         }
+        let mut fetched: std::collections::HashMap<i64, GameRecord> =
+            std::collections::HashMap::with_capacity(ids.len());
+        for chunk in ids.chunks(500) {
+            let placeholders = vec!["?"; chunk.len()].join(",");
+            let sql = format!(
+                "SELECT {SELECT_GAME_COLS} FROM games WHERE id IN ({placeholders}) AND deleted_at IS NULL"
+            );
+            let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let params_vec: Vec<&dyn rusqlite::types::ToSql> = chunk
+                .iter()
+                .map(|id| id as &dyn rusqlite::types::ToSql)
+                .collect();
+            let rows = stmt
+                .query_map(params_vec.as_slice(), row_to_record)
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                let rec = row.map_err(|e| e.to_string())?;
+                fetched.insert(rec.id, rec);
+            }
+        }
         let mut out_blocks = Vec::with_capacity(ids.len());
         for &id in ids {
-            let rec = self.get_game(id).map_err(|e| format!("对局 {id}：{e}"))?;
+            let rec = fetched
+                .get(&id)
+                .ok_or_else(|| format!("对局 {id}：对局不存在：{id}"))?;
             if !rec.tree_json.trim().is_empty() {
                 if let Ok(tree) = serde_json::from_str::<MoveTree>(&rec.tree_json) {
                     out_blocks.push(tree.export(PgnDialect::Iccs));
@@ -1657,7 +1703,7 @@ impl StorageDb {
                 }
             }
             let headers = merge_column_headers(
-                rec.headers,
+                rec.headers.clone(),
                 &rec.red,
                 &rec.black,
                 &rec.event,
@@ -1673,7 +1719,7 @@ impl StorageDb {
                     .map(|s| s.to_string())
                     .collect()
             };
-            out_blocks.push(Game::from_moves(moves, Some(rec.result), headers).export());
+            out_blocks.push(Game::from_moves(moves, Some(rec.result.clone()), headers).export());
         }
         Ok(out_blocks.join("\n"))
     }
@@ -2442,25 +2488,43 @@ impl StorageDb {
         let mirror_i64 = mirror_u64 as i64;
         let cap = limit.clamp(1, 2000);
 
-        let mut sql = String::from(
-            r#"
-            SELECT gp.game_id, gp.ply, gp.node_id, gp.zobrist_hash, gp.next_uci, gp.comment,
-                   g.source, g.pinned, g.red, g.black, g.event, g.date, g.result,
-                   g.start_fen, g.ply_count, g.headers_json, g.updated_at
-            FROM game_positions gp
-            JOIN games g ON g.id = gp.game_id
-            WHERE g.deleted_at IS NULL
-              AND gp.zobrist_hash IN (?1, ?2)
-            "#,
-        );
         let mut args: Vec<Box<dyn rusqlite::types::ToSql>> =
             vec![Box::new(exact_i64), Box::new(mirror_i64)];
-        if let Some(src) = source.filter(|s| !s.is_empty() && *s != "all") {
-            sql.push_str(" AND g.source = ?3");
+        let source_clause = if let Some(src) = source.filter(|s| !s.is_empty() && *s != "all") {
             args.push(Box::new(src.to_string()));
-        }
-        sql.push_str(
-            " ORDER BY gp.game_id ASC, CASE WHEN gp.zobrist_hash = ?1 THEN 0 ELSE 1 END ASC, gp.ordinal ASC",
+            " AND g.source = ?3"
+        } else {
+            ""
+        };
+        let limit_param_idx = args.len() + 1;
+        args.push(Box::new(cap as i64));
+
+        let sql = format!(
+            r#"
+            WITH ranked AS (
+                SELECT gp.game_id, gp.ply, gp.node_id, gp.zobrist_hash, gp.next_uci, gp.comment,
+                       g.source, g.pinned, g.red, g.black, g.event, g.date, g.result,
+                       g.start_fen, g.ply_count, g.headers_json, g.updated_at,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY gp.game_id
+                           ORDER BY CASE WHEN gp.zobrist_hash = ?1 THEN 0 ELSE 1 END ASC, gp.ordinal ASC
+                       ) AS rn
+                FROM game_positions gp
+                JOIN games g ON g.id = gp.game_id
+                WHERE g.deleted_at IS NULL
+                  AND gp.zobrist_hash IN (?1, ?2){source_clause}
+            )
+            SELECT game_id, ply, node_id, zobrist_hash, next_uci, comment,
+                   source, pinned, red, black, event, date, result,
+                   start_fen, ply_count, headers_json, updated_at
+            FROM ranked
+            WHERE rn = 1
+            ORDER BY CASE WHEN zobrist_hash = ?1 THEN 0 ELSE 1 END ASC,
+                     CASE WHEN TRIM(next_uci) = '' THEN 1 ELSE 0 END ASC,
+                     ply ASC,
+                     game_id ASC
+            LIMIT ?{limit_param_idx}
+            "#
         );
 
         let mut stmt = self.conn.prepare(&sql).map_err(|e| e.to_string())?;
@@ -3611,7 +3675,7 @@ mod tests {
             .query_row("PRAGMA user_version;", [], |r| r.get(0))
             .unwrap();
         assert_eq!(ver, SCHEMA_VERSION);
-        assert_eq!(SCHEMA_VERSION, 6);
+        assert!(ver >= 6);
 
         // sync_meta CRUD
         assert_eq!(db.get_sync_meta("cloud.cursor").unwrap(), None);
@@ -3865,5 +3929,58 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn schema_v7_creates_indexes_and_search_by_position_respects_limit() {
+        let db = StorageDb::open_in_memory().unwrap();
+        let ver: i64 = db
+            .conn
+            .query_row("PRAGMA user_version;", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, SCHEMA_VERSION);
+
+        let idx_count: i64 = db
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name IN ('idx_games_active_list', 'idx_game_folder_links_folder', 'idx_folders_sync_dirty', 'idx_bookmarks_sync_dirty', 'idx_mistake_cards_sync_dirty')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(idx_count, 5);
+
+        let mut ids = Vec::new();
+        for i in 0..5 {
+            let rec = db
+                .upsert_game(GameUpsert {
+                    id: None,
+                    uuid: None,
+                    source: "library".into(),
+                    origin: "imported".into(),
+                    pinned: Some(false),
+                    red: Some(format!("Red{i}")),
+                    black: Some(format!("Black{i}")),
+                    event: Some("Test".into()),
+                    date: Some("2026-12-26".into()),
+                    result: Some("*".into()),
+                    start_fen: Some(START_FEN.into()),
+                    moves_uci: vec!["h2e2".into()],
+                    headers: Some(BTreeMap::new()),
+                    review_json: None,
+                    tree_json: None,
+                })
+                .unwrap();
+            ids.push(rec.id);
+        }
+
+        let limited = db
+            .search_by_position(START_FEN, Some("library"), 2)
+            .unwrap();
+        assert_eq!(limited.len(), 2);
+
+        let exported = db.export_pgn(&ids).unwrap();
+        assert!(exported.contains("Red0"));
+        assert!(exported.contains("Red4"));
     }
 }

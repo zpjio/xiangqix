@@ -172,6 +172,8 @@ pub struct EngineState {
     pub builtin_tb_shards: Mutex<usize>,
     /// Zero-IPC in-process `EmbeddedEngineHost` for instant tactical explain & move review.
     pub builtin_inprocess: Mutex<Option<Arc<xiangqix_engine::EmbeddedEngineHost>>>,
+    /// Serializes exclusive options/search access on the shared in-process host.
+    pub inprocess_search_lock: Mutex<()>,
     /// Desktop `AppHandle` for resolving Tier 2 OS Keyring keys when hot-loading `.xqpack`.
     pub app_handle: Mutex<Option<tauri::AppHandle>>,
 }
@@ -193,6 +195,7 @@ impl Default for EngineState {
             builtin_tb_dir: Mutex::new(None),
             builtin_tb_shards: Mutex::new(0),
             builtin_inprocess: Mutex::new(None),
+            inprocess_search_lock: Mutex::new(()),
             app_handle: Mutex::new(None),
         }
     }
@@ -396,6 +399,9 @@ fn default_study_threads(logical_cpus: u32, link_observe: bool) -> u32 {
     }
 }
 
+const MAX_SAFE_HASH_MB: u32 = 2048;
+const MAX_PGN_PARSE_BYTES: usize = 4 * 1024 * 1024;
+
 fn compute_slot_allocation(
     budget: &ResourceBudget,
     dual_active: bool,
@@ -408,11 +414,14 @@ fn compute_slot_allocation(
         .threads
         .unwrap_or_else(|| default_study_threads(cpus, link_observe))
         .clamp(1, cpus);
-    let base_h = budget.hash_mb.unwrap_or(DEFAULT_STUDY_HASH_MB).max(16);
+    let base_h = budget
+        .hash_mb
+        .unwrap_or(DEFAULT_STUDY_HASH_MB)
+        .clamp(16, MAX_SAFE_HASH_MB);
     if dual_active && budget.split_on_dual {
         return QuotaAllocation {
             threads: Some((base_t / 2).max(1)),
-            hash_mb: Some((base_h / 2).max(32)),
+            hash_mb: Some((base_h / 2).clamp(32, MAX_SAFE_HASH_MB / 2)),
             is_split: true,
         };
     }
@@ -794,9 +803,12 @@ fn sync_inprocess_allocation(
     let threads = alloc
         .threads
         .unwrap_or_else(|| default_study_threads(logical_cpus, false))
-        .min(logical_cpus.max(1)) as usize;
+        .clamp(1, logical_cpus.max(1)) as usize;
     let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::Threads(threads));
-    let hash_mb = alloc.hash_mb.unwrap_or(DEFAULT_STUDY_HASH_MB) as usize;
+    let hash_mb = alloc
+        .hash_mb
+        .unwrap_or(DEFAULT_STUDY_HASH_MB)
+        .clamp(16, MAX_SAFE_HASH_MB) as usize;
     let _ = host.apply_option(xiangqix_engine::EngineOptionUpdate::HashMb(hash_mb));
 }
 
@@ -809,14 +821,20 @@ fn apply_inprocess_option(
     let key = name.trim().to_ascii_lowercase();
     let val = value.trim();
     let parse_bool = |v: &str| v.eq_ignore_ascii_case("true") || v == "1";
+    let max_threads = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .max(1);
     let opt = match key.as_str() {
         "hash" => Opt::HashMb(
             val.parse::<usize>()
-                .map_err(|e| format!("invalid Hash: {e}"))?,
+                .map_err(|e| format!("invalid Hash: {e}"))?
+                .clamp(16, MAX_SAFE_HASH_MB as usize),
         ),
         "threads" => Opt::Threads(
             val.parse::<usize>()
-                .map_err(|e| format!("invalid Threads: {e}"))?,
+                .map_err(|e| format!("invalid Threads: {e}"))?
+                .clamp(1, max_threads),
         ),
         "multipv" => Opt::MultiPv(
             val.parse::<u32>()
@@ -922,6 +940,12 @@ fn analyze_builtin_inprocess(
     allow_strength_and_book: bool,
 ) -> Result<AnalysisResultDto, String> {
     let host = state_arc.ensure_inprocess_host()?;
+    // Signal any in-flight search to exit before waiting on the exclusive lock.
+    host.stop();
+    let _search_guard = state_arc
+        .inprocess_search_lock
+        .lock()
+        .map_err(|e| e.to_string())?;
     host.stop();
     if let Ok(alloc) = state_arc.current_allocation() {
         let cpus = thread::available_parallelism()
@@ -1875,6 +1899,45 @@ pub fn engine_get_config(state: State<'_, Arc<EngineState>>) -> Result<EngineCon
     read_slot_config_dto(state.inner(), &state.primary)
 }
 
+fn validate_uci_option_safe(
+    app: &tauri::AppHandle,
+    existing_eval: Option<&str>,
+    name: &str,
+    value: &str,
+) -> Result<(), String> {
+    let lower = name.trim().to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "debug log file"
+            | "logfile"
+            | "log file"
+            | "syzygypath"
+            | "egbbpath"
+            | "gaviotatbpath"
+            | "experience file"
+            | "expfile"
+            | "learning file"
+    ) {
+        return Err(format!("出于安全策略，禁止通过 IPC 修改引擎选项「{name}」"));
+    }
+    if matches!(lower.as_str(), "evalfile" | "evalfilebig" | "evalfilesmall") {
+        validate_eval_file_authorized(app, existing_eval, value)?;
+    } else if matches!(lower.as_str(), "bookfile" | "tablebasepath") {
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            let path = std::path::Path::new(trimmed);
+            let canon = std::fs::canonicalize(path)
+                .map_err(|e| format!("引擎资源路径不可访问（{}）：{e}", path.display()))?;
+            if !is_under_app_dirs(app, &canon) {
+                return Err(format!(
+                    "出于安全策略，引擎选项「{name}」仅允许指向应用资源目录内的文件"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn engine_set_config(
     app: tauri::AppHandle,
@@ -1884,7 +1947,7 @@ pub async fn engine_set_config(
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = args.path.trim();
-        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("builtin") {
+        if !trimmed.is_empty() && trimmed != BUILTIN_ENGINE_ID {
             let existing = state_arc
                 .primary
                 .program
@@ -1928,7 +1991,7 @@ pub async fn engine_set_secondary_config(
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let trimmed = args.path.trim();
-        if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("builtin") {
+        if !trimmed.is_empty() && trimmed != BUILTIN_ENGINE_ID {
             let existing = state_arc
                 .secondary
                 .program
@@ -1967,7 +2030,10 @@ pub async fn engine_set_resource_budget(
         {
             let mut b = state_arc.budget.lock().map_err(|e| e.to_string())?;
             b.threads = args.threads.filter(|&t| t > 0);
-            b.hash_mb = args.hash_mb.filter(|&h| h > 0);
+            b.hash_mb = args
+                .hash_mb
+                .filter(|&h| h > 0)
+                .map(|h| h.clamp(16, MAX_SAFE_HASH_MB));
             b.split_on_dual = args.split_on_dual;
         }
         state_arc
@@ -2116,11 +2182,19 @@ pub async fn engine_options(
 
 #[tauri::command]
 pub async fn engine_set_option(
+    app: tauri::AppHandle,
     state: State<'_, Arc<EngineState>>,
     args: SetOptionArgs,
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let existing_eval = state_arc
+            .primary
+            .eval_file
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        validate_uci_option_safe(&app, existing_eval.as_deref(), &args.name, &args.value)?;
         if is_builtin_slot(&state_arc, SlotId::Primary) {
             let host = state_arc.ensure_inprocess_host()?;
             return apply_inprocess_option(&host, &args.name, &args.value);
@@ -2271,11 +2345,20 @@ fn start_slot_stream(
     };
     let multipv = opts.multipv.unwrap_or(default_multipv).clamp(1, 8);
     let gen = slot.stream_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    if id == SlotId::Primary {
+        // Cancel any in-flight whole-game review so it does not compete for Primary.
+        state_arc.review_gen.fetch_add(1, Ordering::SeqCst);
+    }
     stop_ctrl(&slot.ctrl);
 
     // V6.5b: Zero-IPC in-process streaming for Builtin engine.
     if is_builtin_slot(&state_arc, id) {
         let host = state_arc.ensure_inprocess_host()?;
+        host.stop();
+        let _search_guard = state_arc
+            .inprocess_search_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
         host.stop();
         if let Ok(alloc) = state_arc.current_allocation() {
             let cpus = thread::available_parallelism()
@@ -2460,6 +2543,7 @@ pub async fn engine_analyze(
         Position::from_fen(&opts.fen)?;
         let slot = state_arc.slot(SlotId::Primary);
         slot.stream_gen.fetch_add(1, Ordering::SeqCst);
+        state_arc.review_gen.fetch_add(1, Ordering::SeqCst);
         stop_ctrl(&slot.ctrl);
         if is_builtin_slot(&state_arc, SlotId::Primary) {
             return analyze_builtin_inprocess(&state_arc, &opts, true);
@@ -2676,23 +2760,33 @@ pub fn rules_tactical_threats(fen: String) -> Result<Vec<ThreatDto>, String> {
 }
 
 #[tauri::command]
-pub fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
-    let mut games = Game::parse_multi(&text)?;
-    if games.is_empty() {
-        return Err("未解析到对局".into());
+pub async fn pgn_parse(text: String) -> Result<serde_json::Value, String> {
+    if text.len() > MAX_PGN_PARSE_BYTES {
+        return Err(format!(
+            "PGN 文本过大（超过 {} MiB 上限）",
+            MAX_PGN_PARSE_BYTES / (1024 * 1024)
+        ));
     }
-    let game_count = games.len();
-    let g = games.remove(0);
-    let end = g.replay_from_start()?;
-    Ok(serde_json::json!({
-        "headers": g.headers,
-        "moves": g.moves,
-        "result": g.result,
-        "endFen": end.to_fen(),
-        "startFen": g.headers.get("FEN").cloned().unwrap_or_else(|| START_FEN.to_string()),
-        "gameCount": game_count,
-        "evalsCp": g.evals_cp,
-    }))
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut games = Game::parse_multi(&text)?;
+        if games.is_empty() {
+            return Err("未解析到对局".into());
+        }
+        let game_count = games.len();
+        let g = games.remove(0);
+        let end = g.replay_from_start()?;
+        Ok(serde_json::json!({
+            "headers": g.headers,
+            "moves": g.moves,
+            "result": g.result,
+            "endFen": end.to_fen(),
+            "startFen": g.headers.get("FEN").cloned().unwrap_or_else(|| START_FEN.to_string()),
+            "gameCount": game_count,
+            "evalsCp": g.evals_cp,
+        }))
+    })
+    .await
+    .map_err(|e| format!("解析 PGN 任务失败：{e}"))?
 }
 
 #[tauri::command]
@@ -2713,28 +2807,6 @@ pub fn pgn_export(
 }
 
 #[tauri::command]
-pub async fn engine_set_secondary_program(
-    state: State<'_, Arc<EngineState>>,
-    path: String,
-) -> Result<String, String> {
-    let state_arc = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        state_arc.configure_slot_sync(
-            SlotId::Secondary,
-            EngineConfigArgs {
-                path,
-                working_dir: None,
-                eval_file: None,
-                protocol: None,
-            },
-        )?;
-        start_slot(&state_arc, SlotId::Secondary)
-    })
-    .await
-    .map_err(|e| format!("配置第二引擎任务失败：{e}"))?
-}
-
-#[tauri::command]
 pub async fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Result<String, String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || start_slot(&state_arc, SlotId::Secondary))
@@ -2746,11 +2818,19 @@ pub async fn engine_secondary_start(state: State<'_, Arc<EngineState>>) -> Resul
 /// host on demand so prefs can be applied right after the path is configured.
 #[tauri::command]
 pub async fn engine_secondary_set_option(
+    app: tauri::AppHandle,
     state: State<'_, Arc<EngineState>>,
     args: SetOptionArgs,
 ) -> Result<(), String> {
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
+        let existing_eval = state_arc
+            .secondary
+            .eval_file
+            .lock()
+            .ok()
+            .and_then(|g| g.clone());
+        validate_uci_option_safe(&app, existing_eval.as_deref(), &args.name, &args.value)?;
         if is_builtin_slot(&state_arc, SlotId::Secondary) {
             let host = state_arc.ensure_inprocess_host()?;
             return apply_inprocess_option(&host, &args.name, &args.value);
@@ -2955,6 +3035,10 @@ pub async fn engine_explain_position(
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let host = state_arc.ensure_inprocess_host()?;
+        let _search_guard = state_arc
+            .inprocess_search_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
         let pos = xiangqix_engine::Position::from_fen(fen.trim())?;
         let report = host.explain_position(pos)?;
         serde_json::from_str(&report.to_json())
@@ -2976,6 +3060,10 @@ pub async fn engine_review_move(
     let state_arc = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let host = state_arc.ensure_inprocess_host()?;
+        let _search_guard = state_arc
+            .inprocess_search_lock
+            .lock()
+            .map_err(|e| e.to_string())?;
         let pos = xiangqix_engine::Position::from_fen(fen.trim())?;
         let mv = xiangqix_engine::Move::from_uci(played_uci.trim())
             .ok_or_else(|| format!("非法 UCI 着法：{played_uci}"))?;
@@ -3896,5 +3984,25 @@ mod tests {
             krvk_res.bestmove
         );
         state.shutdown_all();
+    }
+
+    #[test]
+    fn compute_slot_allocation_clamps_extreme_hash_mb() {
+        let budget = ResourceBudget {
+            threads: Some(64),
+            hash_mb: Some(999_999),
+            split_on_dual: false,
+        };
+        let alloc = compute_slot_allocation(&budget, false, false, false, 8);
+        assert_eq!(alloc.threads, Some(8));
+        assert_eq!(alloc.hash_mb, Some(MAX_SAFE_HASH_MB));
+
+        let split_budget = ResourceBudget {
+            threads: Some(8),
+            hash_mb: Some(999_999),
+            split_on_dual: true,
+        };
+        let split_alloc = compute_slot_allocation(&split_budget, true, false, false, 8);
+        assert_eq!(split_alloc.hash_mb, Some(MAX_SAFE_HASH_MB / 2));
     }
 }

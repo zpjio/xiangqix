@@ -76,6 +76,11 @@ fn extract_url_host(url: &str) -> Option<String> {
     Some(host.to_ascii_lowercase())
 }
 
+fn is_cgnat_v4(ip: std::net::Ipv4Addr) -> bool {
+    let octets = ip.octets();
+    octets[0] == 100 && (octets[1] & 0xc0) == 64
+}
+
 fn is_blocked_outbound_host(host: &str) -> bool {
     if host == "localhost" || host.ends_with(".localhost") || host == "0.0.0.0" {
         return true;
@@ -84,18 +89,10 @@ fn is_blocked_outbound_host(host: &str) -> bool {
         return true;
     }
     if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
-        return ip.is_loopback()
-            || ip.is_private()
-            || ip.is_link_local()
-            || ip.is_unspecified()
-            || ip.is_broadcast();
+        return is_blocked_ip(std::net::IpAddr::V4(ip));
     }
     if let Ok(ip) = host.parse::<std::net::Ipv6Addr>() {
-        return ip.is_loopback() || ip.is_unspecified() || {
-            // Unique-local fc00::/7 and link-local fe80::/10
-            let segments = ip.segments();
-            (segments[0] & 0xfe00) == 0xfc00 || (segments[0] & 0xffc0) == 0xfe80
-        };
+        return is_blocked_ip(std::net::IpAddr::V6(ip));
     }
     false
 }
@@ -108,6 +105,7 @@ fn is_blocked_ip(ip: std::net::IpAddr) -> bool {
                 || v4.is_link_local()
                 || v4.is_unspecified()
                 || v4.is_broadcast()
+                || is_cgnat_v4(v4)
         }
         std::net::IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
@@ -140,6 +138,20 @@ fn verify_resolved_addrs_public(base: &str) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_CLOUDBOOK_RESPONSE_BYTES: u64 = 64 * 1024;
+
+fn shared_agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| {
+        ureq::AgentBuilder::new()
+            .timeout_connect(std::time::Duration::from_secs(2))
+            .timeout_read(std::time::Duration::from_secs(3))
+            .timeout(std::time::Duration::from_secs(4))
+            .redirects(0)
+            .build()
+    })
+}
+
 pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String> {
     validate_http_endpoint(base)?;
     let trimmed = base.trim();
@@ -152,16 +164,17 @@ pub fn query_board_at(base: &str, fen: &str) -> Result<CloudQueryResult, String>
         urlencoding_fen(fen)
     );
     verify_resolved_addrs_public(trimmed)?;
-    let agent = ureq::AgentBuilder::new()
-        .timeout(std::time::Duration::from_secs(3))
-        .redirects(0)
-        .build();
-    let raw = agent
-        .get(&url)
-        .call()
-        .map_err(|e| e.to_string())?
-        .into_string()
+    let resp = shared_agent().get(&url).call().map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    use std::io::Read as _;
+    resp.into_reader()
+        .take(MAX_CLOUDBOOK_RESPONSE_BYTES + 1)
+        .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > MAX_CLOUDBOOK_RESPONSE_BYTES {
+        return Err("云库响应超出大小上限".into());
+    }
+    let raw = String::from_utf8_lossy(&bytes).into_owned();
 
     let status = if raw.starts_with("move:") {
         "ok".into()
@@ -278,6 +291,10 @@ mod tests {
         assert!(validate_http_endpoint("http://10.0.0.5/x").is_err());
         assert!(validate_http_endpoint("http://172.16.0.1/x").is_err());
         assert!(validate_http_endpoint("http://[::1]/x").is_err());
+        assert!(validate_http_endpoint("http://[::ffff:127.0.0.1]/x").is_err());
+        assert!(validate_http_endpoint("http://[::ffff:169.254.169.254]/x").is_err());
+        assert!(validate_http_endpoint("http://100.100.100.200/latest/meta-data").is_err());
+        assert!(validate_http_endpoint("http://100.64.0.1/x").is_err());
         assert!(validate_http_endpoint(DEFAULT_CLOUD_ADDR).is_ok());
         assert!(validate_http_endpoint("https://www.chessdb.cn/chessdb.php").is_ok());
     }

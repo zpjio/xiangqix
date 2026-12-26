@@ -61,9 +61,17 @@ export function sanitizeDiagnosticText(input: string): string {
 
   // 3. Common secret / token key-value pairs in URLs, JSON, or headers
   text = text.replace(
-    /((?:["'])?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|password|passwd|secret|authorization)(?:["'])?\s*[:=]\s*(?:["'])?)([^\s"',;&}]+)/gi,
+    /((?:["'])?(?:api[_-]?key|auth[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|token|password|passwd|secret|authorization|cookie)(?:["'])?\s*[:=]\s*(?:["'])?)([^\s"',;&}]+)/gi,
     '$1[REDACTED]',
   );
+
+  // 3b. Standalone provider API keys (OpenAI/DeepSeek sk-..., Google AIza...)
+  text = text.replace(/\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_API_KEY]');
+  text = text.replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED_API_KEY]');
+
+  // 3c. Embedded share / handoff payloads carrying full games or private metadata
+  text = text.replace(/#share=[A-Za-z0-9_-]{12,}/g, '#share=[REDACTED]');
+  text = text.replace(/xiangqix:\/\/handoff\/pgn\/[^\s"'<>]+/gi, 'xiangqix://handoff/pgn/[REDACTED]');
 
   // 4. Email addresses
   text = text.replace(

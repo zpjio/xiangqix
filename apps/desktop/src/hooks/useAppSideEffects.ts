@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { exportPgn } from '../engineBridge';
 import type { GameReviewProfile } from '../gameReview';
 import { isTauriRuntime } from '../hostEngine';
@@ -93,6 +93,7 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     sessionStartTurn, setExportedPgn,
   } = args;
 
+  const prefsSavedOnceRef = useRef(false);
   useEffect(() => {
     const html = document.documentElement;
     html.setAttribute('data-theme', appTheme);
@@ -101,6 +102,10 @@ export function useAppSideEffects(args: UseAppSideEffectsArgs) {
     else html.classList.remove('dark');
     applyUiTheme(appTheme);
     applyUiScale(fontScale);
+    if (!prefsSavedOnceRef.current) {
+      prefsSavedOnceRef.current = true;
+      return;
+    }
     savePrefs({
       ...loadPrefs(),
       uiTheme: appTheme,

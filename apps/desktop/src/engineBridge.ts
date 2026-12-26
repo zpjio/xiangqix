@@ -1419,11 +1419,6 @@ export async function cloudQuery(fen: string): Promise<{
   }
 }
 
-export async function setSecondaryEngineProgram(path: string): Promise<string> {
-  requireTauri("配置第二引擎");
-  return invoke<string>("engine_set_secondary_program", { path });
-}
-
 export async function setSecondaryEngineOption(
   name: string,
   value: string,

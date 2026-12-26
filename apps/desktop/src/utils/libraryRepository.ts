@@ -13,7 +13,6 @@ import {
   PieceType,
   Position,
 } from '../types/xiangqi';
-import { parseImportedGameFile } from './fileImportExport';
 import {
   createInitialPieces,
   getPieceAt,
@@ -439,6 +438,9 @@ export function computeGamePreviewStages(
   };
 }
 
+const MAX_BATCH_IMPORT_FILES = 100;
+const MAX_BATCH_IMPORT_TOTAL_BYTES = 50 * 1024 * 1024;
+
 export async function extractBatchLibraryGamesFromFiles(
   files: File[],
   existingGames: LibraryGameItem[],
@@ -454,8 +456,26 @@ export async function extractBatchLibraryGamesFromFiles(
   const assignFolder =
     targetFolderId && targetFolderId.startsWith('folder-') ? [targetFolderId] : undefined;
 
-  for (let idx = 0; idx < files.length; idx++) {
-    const file = files[idx];
+  if (files.length > MAX_BATCH_IMPORT_FILES) {
+    failedFiles.push({
+      fileName: `批量导入（共 ${files.length} 个文件）`,
+      reason: `单次最多导入 ${MAX_BATCH_IMPORT_FILES} 个文件，已仅处理前 ${MAX_BATCH_IMPORT_FILES} 个。`,
+    });
+  }
+  let processedBytes = 0;
+  const cappedFiles = files.slice(0, MAX_BATCH_IMPORT_FILES);
+  const { parseImportedGameFile } = await import('./fileImportExport');
+
+  for (let idx = 0; idx < cappedFiles.length; idx++) {
+    const file = cappedFiles[idx];
+    if (processedBytes + file.size > MAX_BATCH_IMPORT_TOTAL_BYTES) {
+      failedFiles.push({
+        fileName: file.name,
+        reason: '单次批量导入总大小超出 50 MB 上限，已跳过后续文件。',
+      });
+      continue;
+    }
+    processedBytes += file.size;
     const outcome = await parseImportedGameFile(file);
     if (outcome.kind === 'error') {
       failedFiles.push({ fileName: file.name, reason: outcome.error });

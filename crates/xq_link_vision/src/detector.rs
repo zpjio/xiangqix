@@ -176,6 +176,7 @@ pub fn detections_to_cells(
 #[cfg(feature = "ai")]
 mod tract_impl {
     use std::path::Path;
+    use std::sync::Arc;
 
     use tract_onnx::prelude::*;
 
@@ -191,6 +192,8 @@ mod tract_impl {
         conf_thresh: f32,
         iou_thresh: f32,
         plan: TractPlan,
+        /// Reusable aligned `[1, 3, dim, dim]` input tensor to avoid per-frame allocations.
+        input_tensor: Arc<Tensor>,
     }
 
     impl TractYoloDetector {
@@ -212,6 +215,10 @@ mod tract_impl {
                 .map_err(|e| VisionError::Detector(format!("optimize onnx: {e}")))?
                 .into_runnable()
                 .map_err(|e| VisionError::Detector(format!("runnable onnx: {e}")))?;
+            let input_tensor = Arc::new(
+                Tensor::zero::<f32>(&[1, 3, input_dim, input_dim])
+                    .map_err(|e| VisionError::Detector(format!("alloc yolo input tensor: {e}")))?,
+            );
 
             Ok(Self {
                 model_id: model_id.into(),
@@ -219,6 +226,7 @@ mod tract_impl {
                 conf_thresh: conf_thresh.clamp(0.05, 0.95),
                 iou_thresh: 0.45,
                 plan: model,
+                input_tensor,
             })
         }
     }
@@ -240,33 +248,37 @@ mod tract_impl {
             let pad_y = (dim as u32).saturating_sub(rh) / 2;
 
             let resized = frame.resize_bilinear(rw, rh);
-            let mut tensor_data = vec![114.0f32 / 255.0; 3 * dim * dim];
-            let plane = dim * dim;
-            for y in 0..rh as usize {
-                let y_dst = y + pad_y as usize;
-                if y_dst >= dim {
-                    continue;
-                }
-                for x in 0..rw as usize {
-                    let x_dst = x + pad_x as usize;
-                    if x_dst >= dim {
+            {
+                let tensor = Arc::make_mut(&mut self.input_tensor);
+                let tensor_data = tensor
+                    .as_slice_mut::<f32>()
+                    .map_err(|e| VisionError::Detector(e.to_string()))?;
+                tensor_data.fill(114.0f32 / 255.0);
+                let plane = dim * dim;
+                const INV_255: f32 = 1.0 / 255.0;
+                for y in 0..rh as usize {
+                    let y_dst = y + pad_y as usize;
+                    if y_dst >= dim {
                         continue;
                     }
-                    let src_idx = (y * rw as usize + x) * 4;
-                    let dst_idx = y_dst * dim + x_dst;
-                    const INV_255: f32 = 1.0 / 255.0;
-                    tensor_data[dst_idx] = resized.data[src_idx] as f32 * INV_255;
-                    tensor_data[plane + dst_idx] = resized.data[src_idx + 1] as f32 * INV_255;
-                    tensor_data[2 * plane + dst_idx] = resized.data[src_idx + 2] as f32 * INV_255;
+                    for x in 0..rw as usize {
+                        let x_dst = x + pad_x as usize;
+                        if x_dst >= dim {
+                            continue;
+                        }
+                        let src_idx = (y * rw as usize + x) * 4;
+                        let dst_idx = y_dst * dim + x_dst;
+                        tensor_data[dst_idx] = resized.data[src_idx] as f32 * INV_255;
+                        tensor_data[plane + dst_idx] = resized.data[src_idx + 1] as f32 * INV_255;
+                        tensor_data[2 * plane + dst_idx] =
+                            resized.data[src_idx + 2] as f32 * INV_255;
+                    }
                 }
             }
 
-            let input = tract_ndarray::Array4::from_shape_vec((1, 3, dim, dim), tensor_data)
-                .map_err(|e| VisionError::Detector(e.to_string()))?
-                .into_tensor();
             let outputs = self
                 .plan
-                .run(tvec!(input.into()))
+                .run(tvec!(TValue::Const(Arc::clone(&self.input_tensor))))
                 .map_err(|e| VisionError::Detector(format!("onnx inference: {e}")))?;
 
             let out_tensor = outputs[0]

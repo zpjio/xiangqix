@@ -13,6 +13,8 @@ export const PIECE_GLIDE_MS = 380;
 export const INITIAL_FEN =
   'rnbakabnr/9/1c5c1/p1p1p1p1p/9/9/P1P1P1P1P/1C5C1/9/RNBAKABNR w - - 0 1';
 
+export const DEFAULT_CLOUD_BOOK_ENDPOINT = 'https://www.chessdb.cn/chessdb.php';
+
 export const RED_ROAD_NUMERALS = ['九', '八', '七', '六', '五', '四', '三', '二', '一'];
 export const BLACK_ROAD_NUMERALS = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 

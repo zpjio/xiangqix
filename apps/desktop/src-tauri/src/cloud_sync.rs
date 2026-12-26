@@ -66,6 +66,8 @@ struct CloudRuntimeInfo {
     entitlements: Option<EntitlementsResponse>,
     /// Ed25519-verified entitlement lease returned via `X-XiangqiX-Entitlement-Token`.
     verified_lease: Option<crate::entitlement_guard::EntitlementLeaseClaims>,
+    /// Short-lived cached snapshot to avoid hammering OS Keyring + SQLite on every IPC poll.
+    cached_snapshot: Option<(EntitlementSnapshot, std::time::Instant)>,
     server_meta: Option<MetaResponse>,
     /// Auth approved by QR (or email verify) but waiting for account-link strategy.
     pending_auth: Option<PendingAuth>,
@@ -94,6 +96,7 @@ pub struct CloudSyncState {
 impl Default for CloudSyncState {
     fn default() -> Self {
         let http = Client::builder()
+            .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
             .user_agent(concat!("XiangqiX-Desktop/", env!("CARGO_PKG_VERSION")))
             .build()
@@ -345,16 +348,8 @@ fn fallback_tokens_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn write_fallback_tokens_file(path: &Path, json_str: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("创建凭据目录失败：{e}"))?;
-    }
-    fs::write(path, json_str.as_bytes()).map_err(|e| format!("保存登录凭据失败：{e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::download::atomic_write_secret_bytes(path, json_str.as_bytes())
+        .map_err(|e| format!("保存登录凭据失败：{e}"))
 }
 
 fn read_fallback_tokens_file(path: &Path) -> Option<StoredTokens> {
@@ -455,14 +450,18 @@ struct HttpFailure {
     body: String,
 }
 
-fn send_json_request<B: Serialize, R: DeserializeOwned>(
+fn send_json_request_with_timeout<B: Serialize, R: DeserializeOwned>(
     client: &Client,
     method: Method,
     url: &str,
     bearer: Option<&str>,
     body: Option<&B>,
+    timeout_override: Option<Duration>,
 ) -> Result<R, HttpFailure> {
     let mut req = client.request(method, url);
+    if let Some(dur) = timeout_override {
+        req = req.timeout(dur);
+    }
     if let Some(tok) = bearer {
         req = req.bearer_auth(tok);
     }
@@ -471,7 +470,7 @@ fn send_json_request<B: Serialize, R: DeserializeOwned>(
     }
     let resp = req.send().map_err(|e| HttpFailure {
         status: reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        message: format!("无法连接云服务：{e}"),
+        message: format!("无法连接云服务：{}", e.without_url()),
         body: String::new(),
     })?;
     let status = resp.status();
@@ -488,6 +487,16 @@ fn send_json_request<B: Serialize, R: DeserializeOwned>(
         message: format!("解析云服务响应失败：{e}"),
         body: text,
     })
+}
+
+fn send_json_request<B: Serialize, R: DeserializeOwned>(
+    client: &Client,
+    method: Method,
+    url: &str,
+    bearer: Option<&str>,
+    body: Option<&B>,
+) -> Result<R, HttpFailure> {
+    send_json_request_with_timeout(client, method, url, bearer, body, None)
 }
 
 fn send_empty_request<B: Serialize>(
@@ -548,6 +557,7 @@ fn clear_local_session_only(
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.entitlements = None;
         rt.verified_lease = None;
+        rt.cached_snapshot = None;
         rt.pending_auth = None;
     }
     let _ = app.emit(EVENT_CLOUD_SESSION_INVALIDATED, "session_expired");
@@ -663,6 +673,9 @@ fn refresh_tokens(ctx: CloudCtx<'_>, current: &StoredTokens) -> Result<StoredTok
         expires_at_ms: now_ms() + (pair.expires_in_sec as i64) * 1000,
     };
     TokenVault::save(ctx.app, &next)?;
+    if let Ok(mut rt) = ctx.cloud_state.runtime.lock() {
+        rt.cached_snapshot = None;
+    }
     let _ = with_db(ctx.app, ctx.games_state, |db| {
         db.set_sync_meta(META_SESSION_ID, &next_session_id)
     });
@@ -776,6 +789,16 @@ fn authorized_json<B: Serialize, R: DeserializeOwned>(
     path: &str,
     body: Option<&B>,
 ) -> Result<R, String> {
+    authorized_json_with_timeout(ctx, method, path, body, None)
+}
+
+fn authorized_json_with_timeout<B: Serialize, R: DeserializeOwned>(
+    ctx: CloudCtx<'_>,
+    method: Method,
+    path: &str,
+    body: Option<&B>,
+    timeout_override: Option<Duration>,
+) -> Result<R, String> {
     let mut tokens = TokenVault::load(ctx.app).ok_or_else(|| "尚未登录云端账号".to_string())?;
     let url = format!("{}{path}", ctx.api_base);
 
@@ -783,22 +806,24 @@ fn authorized_json<B: Serialize, R: DeserializeOwned>(
         tokens = refresh_tokens(ctx, &tokens)?;
     }
 
-    match send_json_request(
+    match send_json_request_with_timeout(
         &ctx.cloud_state.http,
         method.clone(),
         &url,
         Some(&tokens.access_token),
         body,
+        timeout_override,
     ) {
         Ok(val) => Ok(val),
         Err(err) if err.status == reqwest::StatusCode::UNAUTHORIZED => {
             let refreshed = refresh_tokens(ctx, &tokens)?;
-            send_json_request(
+            send_json_request_with_timeout(
                 &ctx.cloud_state.http,
                 method,
                 &url,
                 Some(&refreshed.access_token),
                 body,
+                timeout_override,
             )
             .map_err(|e| e.message)
         }
@@ -948,6 +973,7 @@ fn persist_auth_session(
 
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.last_error = None;
+        rt.cached_snapshot = None;
         rt.pending_auth = None;
     }
     Ok(())
@@ -1135,12 +1161,27 @@ pub struct EntitlementSnapshot {
     pub live_broadcast: bool,
 }
 
+const ENTITLEMENT_SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(30);
+
 /// Authoritative backend capability snapshot (uses verified Ed25519 lease when embedded).
 pub fn peek_entitlement_snapshot(
     app: &AppHandle,
     games_state: &GamesState,
     cloud_state: &CloudSyncState,
 ) -> EntitlementSnapshot {
+    let now_sec = crate::entitlement_guard::now_unix_sec();
+    if let Ok(rt) = cloud_state.runtime.lock() {
+        if let Some((snap, cached_at)) = rt.cached_snapshot {
+            let lease_still_valid = rt
+                .verified_lease
+                .as_ref()
+                .map(|l| l.exp > now_sec)
+                .unwrap_or(true);
+            if cached_at.elapsed() < ENTITLEMENT_SNAPSHOT_CACHE_TTL && lease_still_valid {
+                return snap;
+            }
+        }
+    }
     let tokens = TokenVault::load(app);
     let user = with_db(app, games_state, |db| {
         let user_raw = db.get_sync_meta(META_USER_JSON)?;
@@ -1150,9 +1191,12 @@ pub fn peek_entitlement_snapshot(
     .flatten();
     let signed_in = tokens.is_some() && user.is_some();
     if !signed_in {
-        return EntitlementSnapshot::default();
+        let snap = EntitlementSnapshot::default();
+        if let Ok(mut rt) = cloud_state.runtime.lock() {
+            rt.cached_snapshot = Some((snap, std::time::Instant::now()));
+        }
+        return snap;
     }
-    let now_sec = crate::entitlement_guard::now_unix_sec();
     // Cold-start offline lease hydration: verify any persisted Ed25519 XQ-ENT lease
     // before locking `runtime` (avoids holding the runtime mutex across SQLite I/O).
     let needs_lease_load = cloud_state
@@ -1222,14 +1266,18 @@ pub fn peek_entitlement_snapshot(
         })
         .unwrap_or((false, false, false, 0, false));
 
-    EntitlementSnapshot {
+    let snap = EntitlementSnapshot {
         signed_in,
         is_pro,
         link_auto_play,
         ai_coach,
         ai_coach_daily,
         live_broadcast,
+    };
+    if let Ok(mut rt) = cloud_state.runtime.lock() {
+        rt.cached_snapshot = Some((snap, std::time::Instant::now()));
     }
+    snap
 }
 
 /// Best-effort entitlements refresh; verifies Ed25519 lease when embedded.
@@ -1266,6 +1314,7 @@ pub fn try_refresh_entitlements_blocking(
     if let Ok(mut rt) = cloud_state.runtime.lock() {
         rt.entitlements = Some(ent.clone());
         rt.verified_lease = verified_lease;
+        rt.cached_snapshot = None;
         rt.last_error = None;
     }
     Ok(ent)
@@ -1881,6 +1930,7 @@ pub async fn cloud_redeem_code(
             if let Ok(mut rt) = cloud_state.runtime.lock() {
                 rt.entitlements = Some(ent);
                 rt.verified_lease = lease;
+                rt.cached_snapshot = None;
             }
         }
         let access = crate::link::access::from_cloud(&app, &games_state, &cloud_state);
@@ -2456,6 +2506,7 @@ fn run_sync_blocking(
             if let Some((ent, lease)) = ent_res {
                 rt.entitlements = Some(ent);
                 rt.verified_lease = lease;
+                rt.cached_snapshot = None;
             }
             rt.last_error = None;
         }
@@ -3060,11 +3111,12 @@ pub fn cloud_coach_explain_blocking(
         api_base: &api_base,
         device_id: &device_id,
     };
-    authorized_json::<serde_json::Value, CloudCoachReplyDto>(
+    authorized_json_with_timeout::<serde_json::Value, CloudCoachReplyDto>(
         ctx,
         Method::POST,
         "/v1/ai/coach/explain",
         Some(body),
+        Some(Duration::from_secs(75)),
     )
 }
 
@@ -3083,10 +3135,11 @@ pub fn cloud_coach_summary_blocking(
         api_base: &api_base,
         device_id: &device_id,
     };
-    authorized_json::<serde_json::Value, CloudCoachReplyDto>(
+    authorized_json_with_timeout::<serde_json::Value, CloudCoachReplyDto>(
         ctx,
         Method::POST,
         "/v1/ai/coach/summary",
         Some(body),
+        Some(Duration::from_secs(75)),
     )
 }

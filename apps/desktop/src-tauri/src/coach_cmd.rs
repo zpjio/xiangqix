@@ -48,6 +48,18 @@ const CANCELLED_ERR: &str = "COACH_REQUEST_CANCELLED";
 const MAX_BROADCAST_SEGMENTS: usize = 3;
 const MAX_BROADCAST_CHARS: usize = 100;
 
+const MAX_COACH_ERROR_BODY_BYTES: u64 = 64 * 1024;
+const MAX_COACH_JSON_BODY_BYTES: u64 = 512 * 1024;
+const MAX_COACH_MODELS_BODY_BYTES: u64 = 1024 * 1024;
+const MAX_COACH_SSE_LINE_BYTES: u64 = 64 * 1024;
+const MAX_COACH_ACCUMULATED_BYTES: usize = 256 * 1024;
+
+fn read_capped_string(resp: reqwest::blocking::Response, max_bytes: u64) -> String {
+    let mut bytes = Vec::new();
+    let _ = resp.take(max_bytes).read_to_end(&mut bytes);
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Shared blocking HTTP client so TLS sessions & TCP connections are reused across
 /// consecutive AI coach requests instead of paying 150–400ms handshake latency each time.
 fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String> {
@@ -57,6 +69,7 @@ fn shared_http_client() -> Result<&'static reqwest::blocking::Client, String> {
             reqwest::blocking::Client::builder()
                 .connect_timeout(Duration::from_secs(10))
                 .timeout(Duration::from_secs(75))
+                .redirect(reqwest::redirect::Policy::none())
                 .pool_idle_timeout(Duration::from_secs(90))
                 .build()
                 .map_err(|e| format!("初始化 HTTP 客户端失败：{e}"))
@@ -347,6 +360,7 @@ pub struct CoachState {
     mcp_server: Arc<Mutex<Option<McpServerHandle>>>,
     mcp_allowed: Arc<AtomicBool>,
     mcp_token: Arc<String>,
+    broadcast_token: Arc<String>,
     mcp_last_error: Arc<Mutex<Option<String>>>,
     cached_config: Arc<Mutex<Option<CoachConfigFile>>>,
     cached_api_key: Arc<Mutex<Option<Option<String>>>>,
@@ -357,7 +371,12 @@ pub struct CoachState {
 
 impl Default for CoachState {
     fn default() -> Self {
-        let token = format!(
+        let mcp_token = format!(
+            "{}{}",
+            uuid::Uuid::new_v4().simple(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let broadcast_token = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
@@ -366,7 +385,8 @@ impl Default for CoachState {
             live_context: Arc::new(Mutex::new(None)),
             mcp_server: Arc::new(Mutex::new(None)),
             mcp_allowed: Arc::new(AtomicBool::new(false)),
-            mcp_token: Arc::new(token),
+            mcp_token: Arc::new(mcp_token),
+            broadcast_token: Arc::new(broadcast_token),
             mcp_last_error: Arc::new(Mutex::new(None)),
             cached_config: Arc::new(Mutex::new(None)),
             cached_api_key: Arc::new(Mutex::new(None)),
@@ -554,6 +574,7 @@ impl CoachState {
         let live_ctx = Arc::clone(&self.live_context);
         let mcp_allowed = Arc::clone(&self.mcp_allowed);
         let mcp_token = Arc::clone(&self.mcp_token);
+        let broadcast_token = Arc::clone(&self.broadcast_token);
         let sse_hub = Arc::clone(&self.broadcast.sse_hub);
         let active_conns = Arc::new(AtomicUsize::new(0));
 
@@ -579,6 +600,7 @@ impl CoachState {
                         let ctx_c = Arc::clone(&live_ctx);
                         let mcp_c = Arc::clone(&mcp_allowed);
                         let tok_c = Arc::clone(&mcp_token);
+                        let bcast_tok_c = Arc::clone(&broadcast_token);
                         let hub_c = Arc::clone(&sse_hub);
                         let stop_c = Arc::clone(&stop_flag);
                         let conns_c = Arc::clone(&active_conns);
@@ -586,8 +608,16 @@ impl CoachState {
                             .name("xq-coach-mcp-req".to_string())
                             .spawn(move || {
                                 let released = handle_http_connection(
-                                    stream, &app_c, &ctx_c, &mcp_c, &tok_c, &hub_c, &stop_c,
-                                    &conns_c, port,
+                                    stream,
+                                    &app_c,
+                                    &ctx_c,
+                                    &mcp_c,
+                                    &tok_c,
+                                    &bcast_tok_c,
+                                    &hub_c,
+                                    &stop_c,
+                                    &conns_c,
+                                    port,
                                 );
                                 if !released {
                                     conns_c.fetch_sub(1, Ordering::SeqCst);
@@ -678,12 +708,8 @@ impl ApiKeyVault {
                 return Ok(());
             }
         }
-        fs::write(&fallback, trimmed).map_err(|e| format!("保存 API Key 失败：{e}"))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&fallback, fs::Permissions::from_mode(0o600));
-        }
+        crate::download::atomic_write_secret_bytes(&fallback, trimmed.as_bytes())
+            .map_err(|e| format!("保存 API Key 失败：{e}"))?;
         Ok(())
     }
 
@@ -711,6 +737,79 @@ impl ApiKeyVault {
             let _ = entry.delete_credential();
         }
         if let Ok(fallback) = fallback_key_path(app) {
+            let _ = fs::remove_file(fallback);
+        }
+        Ok(())
+    }
+}
+
+const BROADCAST_AUTH_KEYRING_ACCOUNT: &str = "ai_coach_broadcast_auth_header";
+
+fn fallback_broadcast_auth_path(app: &AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法解析应用数据目录：{e}"))?;
+    Ok(dir.join("coach_broadcast_auth.secret"))
+}
+
+struct BroadcastAuthVault;
+
+impl BroadcastAuthVault {
+    #[cfg(target_os = "macos")]
+    fn keyring_entry() -> Option<keyring::Entry> {
+        if cfg!(debug_assertions) {
+            None
+        } else {
+            keyring::Entry::new(KEYRING_SERVICE, BROADCAST_AUTH_KEYRING_ACCOUNT).ok()
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn keyring_entry() -> Option<keyring::Entry> {
+        keyring::Entry::new(KEYRING_SERVICE, BROADCAST_AUTH_KEYRING_ACCOUNT).ok()
+    }
+
+    fn save(app: &AppHandle, auth_header: &str) -> Result<(), String> {
+        let trimmed = auth_header.trim();
+        let fallback = fallback_broadcast_auth_path(app)?;
+        if trimmed.is_empty() {
+            return Self::clear(app);
+        }
+        if let Some(entry) = Self::keyring_entry() {
+            if entry.set_password(trimmed).is_ok() {
+                let _ = fs::remove_file(&fallback);
+                return Ok(());
+            }
+        }
+        crate::download::atomic_write_secret_bytes(&fallback, trimmed.as_bytes())
+            .map_err(|e| format!("保存直播鉴权头失败：{e}"))
+    }
+
+    fn load(app: &AppHandle) -> Option<String> {
+        if let Some(entry) = Self::keyring_entry() {
+            if let Ok(pw) = entry.get_password() {
+                let trimmed = pw.trim().to_string();
+                if !trimmed.is_empty() {
+                    return Some(trimmed);
+                }
+            }
+        }
+        let fallback = fallback_broadcast_auth_path(app).ok()?;
+        let raw = fs::read_to_string(&fallback).ok()?;
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
+    }
+
+    fn clear(app: &AppHandle) -> Result<(), String> {
+        if let Some(entry) = Self::keyring_entry() {
+            let _ = entry.delete_credential();
+        }
+        if let Ok(fallback) = fallback_broadcast_auth_path(app) {
             let _ = fs::remove_file(fallback);
         }
         Ok(())
@@ -1158,13 +1257,13 @@ fn call_openai_compatible_chat_stream(
         } else if e.is_timeout() {
             "请求模型超时，请检查网络或切换更快的模型".to_string()
         } else {
-            format!("连接模型接口失败：{e}")
+            format!("连接模型接口失败：{}", e.without_url())
         }
     })?;
 
     let status = resp.status();
     if !status.is_success() {
-        let body_text = resp.text().unwrap_or_default();
+        let body_text = read_capped_string(resp, MAX_COACH_ERROR_BODY_BYTES);
         return Err(format_http_error(status, &body_text));
     }
 
@@ -1176,7 +1275,7 @@ fn call_openai_compatible_chat_stream(
         .map(|ct| ct.to_ascii_lowercase().contains("application/json"))
         .unwrap_or(false);
     if is_json_fallback {
-        let body_text = resp.text().unwrap_or_default();
+        let body_text = read_capped_string(resp, MAX_COACH_JSON_BODY_BYTES);
         let content = extract_non_stream_content(&body_text)?;
         on_delta(&content);
         if let Some(rid) = request_id {
@@ -1192,7 +1291,7 @@ fn call_openai_compatible_chat_stream(
     }
 
     let mut reader = BufReader::new(resp);
-    let mut line = String::new();
+    let mut line_buf = Vec::new();
     let mut accumulated = String::new();
     let mut raw_fallback = String::new();
 
@@ -1200,15 +1299,24 @@ fn call_openai_compatible_chat_stream(
         if cancel.load(Ordering::SeqCst) {
             return Err(CANCELLED_ERR.to_string());
         }
-        line.clear();
-        match reader.read_line(&mut line) {
+        line_buf.clear();
+        let read_res = (&mut reader)
+            .take(MAX_COACH_SSE_LINE_BYTES)
+            .read_until(b'\n', &mut line_buf);
+        match read_res {
             Ok(0) => break,
             Ok(_) => {
+                let line = String::from_utf8_lossy(&line_buf);
                 if raw_fallback.len() < 16384 && accumulated.is_empty() {
                     raw_fallback.push_str(&line);
                 }
                 match parse_sse_line(&line) {
                     SseLineOutcome::Delta(delta) => {
+                        if accumulated.len().saturating_add(delta.len())
+                            > MAX_COACH_ACCUMULATED_BYTES
+                        {
+                            break;
+                        }
                         accumulated.push_str(&delta);
                         on_delta(&delta);
                         if let Some(rid) = request_id {
@@ -1413,6 +1521,7 @@ fn handle_http_connection(
     live_ctx: &Arc<Mutex<Option<LiveGameContext>>>,
     mcp_allowed: &Arc<AtomicBool>,
     mcp_token: &str,
+    broadcast_token: &str,
     sse_hub: &Arc<BroadcastSseHub>,
     stop_flag: &Arc<AtomicBool>,
     active_conns: &Arc<AtomicUsize>,
@@ -1505,12 +1614,12 @@ fn handle_http_connection(
             }
         }
     }
-    let token_valid = auth_bearer
+    let broadcast_token_valid = auth_bearer
         .as_deref()
-        .map(|t| constant_time_eq(t.as_bytes(), mcp_token.as_bytes()))
+        .map(|t| constant_time_eq(t.as_bytes(), broadcast_token.as_bytes()))
         .unwrap_or(false)
         || extract_query_token(path)
-            .map(|t| constant_time_eq(t.as_bytes(), mcp_token.as_bytes()))
+            .map(|t| constant_time_eq(t.as_bytes(), broadcast_token.as_bytes()))
             .unwrap_or(false);
 
     if method == "GET" && path == "/health" {
@@ -1540,7 +1649,7 @@ fn handle_http_connection(
     }
 
     if method == "GET" && (path == "/live/events" || path.starts_with("/live/events?")) {
-        if !token_valid {
+        if !broadcast_token_valid {
             write_http_response(
                 &mut stream,
                 "401 Unauthorized",
@@ -1620,6 +1729,14 @@ fn handle_http_connection(
     false
 }
 
+fn sanitized_broadcast_dto(app: &AppHandle, cfg: &BroadcastConfigFile) -> BroadcastConfigFile {
+    let mut dto = cfg.clone();
+    dto.has_auth_header =
+        BroadcastAuthVault::load(app).is_some() || !cfg.auth_header.trim().is_empty();
+    dto.auth_header.clear();
+    dto
+}
+
 fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> CoachConfigDto {
     let (server_running, active_port) = state.is_mcp_running();
     let port = active_port.unwrap_or(cfg.mcp_port);
@@ -1634,14 +1751,14 @@ fn config_to_dto(app: &AppHandle, state: &CoachState, cfg: &CoachConfigFile) -> 
         mcp_running: server_running && cfg.mcp_enabled,
         mcp_url: format!("http://127.0.0.1:{port}/mcp"),
         mcp_auth_token: state.mcp_token.as_ref().clone(),
-        broadcast: cfg.broadcast.clone(),
+        broadcast: sanitized_broadcast_dto(app, &cfg.broadcast),
         broadcast_overlay_url: format!(
             "http://127.0.0.1:{port}/live/overlay?token={}",
-            state.mcp_token
+            state.broadcast_token
         ),
         broadcast_events_url: format!(
             "http://127.0.0.1:{port}/live/events?token={}",
-            state.mcp_token
+            state.broadcast_token
         ),
         local_server_running: server_running,
     }
@@ -1652,8 +1769,23 @@ pub async fn coach_get_config(
     app: AppHandle,
     state: State<'_, CoachState>,
 ) -> Result<CoachConfigDto, String> {
-    let cfg = state.get_config(&app)?;
-    Ok(config_to_dto(&app, state.inner(), &cfg))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = state.get_config(&app)?;
+        Ok(config_to_dto(&app, &state, &cfg))
+    })
+    .await
+    .map_err(|e| format!("读取 AI 教练配置失败：{e}"))?
+}
+
+fn same_url_origin(a: &str, b: &str) -> bool {
+    let (Ok(ua), Ok(ub)) = (reqwest::Url::parse(a.trim()), reqwest::Url::parse(b.trim())) else {
+        return false;
+    };
+    ua.scheme().eq_ignore_ascii_case(ub.scheme())
+        && ua.host_str().map(|h| h.to_ascii_lowercase())
+            == ub.host_str().map(|h| h.to_ascii_lowercase())
+        && ua.port_or_known_default() == ub.port_or_known_default()
 }
 
 #[tauri::command]
@@ -1662,39 +1794,54 @@ pub async fn coach_set_config(
     state: State<'_, CoachState>,
     patch: CoachConfigPatch,
 ) -> Result<CoachConfigDto, String> {
-    let mut cfg = state.get_config(&app)?;
-    if let Some(p) = patch.provider {
-        cfg.provider = p.trim().to_string();
-    }
-    if let Some(u) = patch.base_url {
-        cfg.base_url = u.trim().to_string();
-    }
-    if let Some(m) = patch.model {
-        cfg.model = m.trim().to_string();
-    }
-    if let Some(s) = patch.style {
-        cfg.style = s;
-    }
-    let prev_port = cfg.mcp_port;
-    if let Some(port) = patch.mcp_port {
-        if port < 1024 {
-            return Err("端口号须在 1024–65535 之间".to_string());
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = state.get_config(&app)?;
+        let prev_base_url = cfg.base_url.clone();
+        if let Some(p) = patch.provider {
+            cfg.provider = p.trim().to_string();
         }
-        cfg.mcp_port = port;
-    }
-    if (cfg.mcp_enabled || cfg.broadcast.enabled) && cfg.mcp_port != prev_port {
-        state.start_mcp_server(app.clone(), cfg.mcp_port)?;
-    }
-    if let Some(key) = patch.api_key {
-        let trimmed = key.trim().to_string();
-        if !trimmed.is_empty() {
-            ApiKeyVault::save(&app, &trimmed)?;
-            state.set_cached_api_key(Some(trimmed));
+        if let Some(u) = patch.base_url {
+            cfg.base_url = u.trim().to_string();
         }
-    }
-    save_config(&app, &cfg)?;
-    state.set_cached_config(cfg.clone());
-    Ok(config_to_dto(&app, state.inner(), &cfg))
+        if let Some(m) = patch.model {
+            cfg.model = m.trim().to_string();
+        }
+        if let Some(s) = patch.style {
+            cfg.style = s;
+        }
+        let prev_port = cfg.mcp_port;
+        if let Some(port) = patch.mcp_port {
+            if port < 1024 {
+                return Err("端口号须在 1024–65535 之间".to_string());
+            }
+            cfg.mcp_port = port;
+        }
+        if (cfg.mcp_enabled || cfg.broadcast.enabled) && cfg.mcp_port != prev_port {
+            state.start_mcp_server(app.clone(), cfg.mcp_port)?;
+        }
+        let explicit_new_key = patch
+            .api_key
+            .map(|k| k.trim().to_string())
+            .filter(|k| !k.is_empty());
+        if let Some(key) = explicit_new_key {
+            ApiKeyVault::save(&app, &key)?;
+            state.set_cached_api_key(Some(key));
+        } else if !prev_base_url.trim().is_empty()
+            && !cfg.base_url.trim().is_empty()
+            && !same_url_origin(&prev_base_url, &cfg.base_url)
+        {
+            // Origin changed without re-submitting a key: clear stored key so it is never
+            // forwarded to a different provider/host.
+            let _ = ApiKeyVault::clear(&app);
+            state.set_cached_api_key(None);
+        }
+        save_config(&app, &cfg)?;
+        state.set_cached_config(cfg.clone());
+        Ok(config_to_dto(&app, &state, &cfg))
+    })
+    .await
+    .map_err(|e| format!("保存 AI 教练配置失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1702,10 +1849,15 @@ pub async fn coach_clear_api_key(
     app: AppHandle,
     state: State<'_, CoachState>,
 ) -> Result<CoachConfigDto, String> {
-    ApiKeyVault::clear(&app)?;
-    state.set_cached_api_key(None);
-    let cfg = state.get_config(&app)?;
-    Ok(config_to_dto(&app, state.inner(), &cfg))
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        ApiKeyVault::clear(&app)?;
+        state.set_cached_api_key(None);
+        let cfg = state.get_config(&app)?;
+        Ok(config_to_dto(&app, &state, &cfg))
+    })
+    .await
+    .map_err(|e| format!("清除 API Key 失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1738,7 +1890,13 @@ pub async fn coach_test_connection(
         .api_key
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let api_key = req_api_key.clone().or(saved_key);
+    let allow_saved_key = match req_base_url.as_deref() {
+        None => true,
+        Some(u) => same_url_origin(u, &saved_cfg.base_url),
+    };
+    let api_key = req_api_key
+        .clone()
+        .or(if allow_saved_key { saved_key } else { None });
     let is_cloud_test = req_model
         .as_deref()
         .map(|m| m.eq_ignore_ascii_case("cloud-auto"))
@@ -1811,11 +1969,13 @@ pub async fn coach_test_connection(
         if let Some(k) = key {
             http = http.bearer_auth(k);
         }
-        let resp = http.send().map_err(|e| format!("连接模型接口失败：{e}"))?;
+        let resp = http
+            .send()
+            .map_err(|e| format!("连接模型接口失败：{}", e.without_url()))?;
         let latency_ms = t0.elapsed().as_millis() as u64;
         let status = resp.status();
         if !status.is_success() {
-            let body_text = resp.text().unwrap_or_default();
+            let body_text = read_capped_string(resp, MAX_COACH_ERROR_BODY_BYTES);
             return Err(format_http_error(status, &body_text));
         }
         let (speed_tier, grade_zh) = if latency_ms < 1500 {
@@ -1846,16 +2006,20 @@ pub async fn coach_list_models(
     let req = req.unwrap_or_default();
     let saved_cfg = state.get_config(&app)?;
     let saved_key = state.get_api_key(&app);
-    let base_url = req
+    let req_base_url = req
         .base_url
         .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or(saved_cfg.base_url);
+        .filter(|s| !s.is_empty());
+    let allow_saved_key = match req_base_url.as_deref() {
+        None => true,
+        Some(u) => same_url_origin(u, &saved_cfg.base_url),
+    };
+    let base_url = req_base_url.unwrap_or(saved_cfg.base_url);
     let api_key = req
         .api_key
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .or(saved_key);
+        .or(if allow_saved_key { saved_key } else { None });
 
     tauri::async_runtime::spawn_blocking(move || {
         let models_url = build_models_url(&base_url)?;
@@ -1876,7 +2040,7 @@ pub async fn coach_list_models(
         let primary_err: Option<String> = match http.send() {
             Ok(resp) => {
                 let status = resp.status();
-                let body = resp.text().unwrap_or_default();
+                let body = read_capped_string(resp, MAX_COACH_MODELS_BODY_BYTES);
                 if status.is_success() {
                     let parsed = parse_models_payload(&body);
                     if !parsed.is_empty() {
@@ -1892,14 +2056,14 @@ pub async fn coach_list_models(
                     Some(format_http_error(status, &body))
                 }
             }
-            Err(e) => Some(format!("拉取模型列表失败：{e}")),
+            Err(e) => Some(format!("拉取模型列表失败：{}", e.without_url())),
         };
 
         // Local Ollama fallback: query native `/api/tags` when `/v1/models` is unavailable or empty.
         if let Some(tags_url) = build_ollama_tags_url(&base_url) {
             if let Ok(resp) = client.get(&tags_url).timeout(Duration::from_secs(8)).send() {
                 if resp.status().is_success() {
-                    let body = resp.text().unwrap_or_default();
+                    let body = read_capped_string(resp, MAX_COACH_MODELS_BODY_BYTES);
                     let parsed = parse_models_payload(&body);
                     if !parsed.is_empty() {
                         let (models, recommended_model) = rank_and_filter_models(parsed);
@@ -1962,9 +2126,16 @@ pub async fn coach_explain_position(
     cloud: State<'_, CloudSyncState>,
     req: ExplainPositionRequest,
 ) -> Result<ExplainPositionResponse, String> {
+    if req.moves_uci.len() > 1000 {
+        return Err("棋谱步数超出 AI 讲解上限（1000 步）".to_string());
+    }
+    if req.user_question.as_deref().map(str::len).unwrap_or(0) > 4096 {
+        return Err("提问内容过长（上限 4096 字节）".to_string());
+    }
+    if req.history.len() > 12 {
+        return Err("追问上下文条数超出上限".to_string());
+    }
     crate::entitlement_guard::require_ai_coach(&app).await?;
-    let cfg = state.get_config(&app)?;
-    let api_key = state.get_api_key(&app);
     let request_id = req
         .request_id
         .clone()
@@ -1972,11 +2143,14 @@ pub async fn coach_explain_position(
     let finish_id = request_id.clone();
     let cancel = state.begin_request(request_id.clone());
     let state_clone = state.inner().clone();
+    let state_for_blocking = state_clone.clone();
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     let app_clone = app.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let cfg = state_for_blocking.get_config(&app_clone)?;
+        let api_key = state_for_blocking.get_api_key(&app_clone);
         let t0 = Instant::now();
         let mut evidence = build_position_evidence(
             &req.fen,
@@ -2176,9 +2350,13 @@ pub async fn coach_explain_game_review(
     cloud: State<'_, CloudSyncState>,
     req: ExplainGameReviewRequest,
 ) -> Result<ExplainGameReviewResponse, String> {
+    if req.moves_uci.len() > 1000 {
+        return Err("棋谱步数超出 AI 复盘上限（1000 步）".to_string());
+    }
+    if req.review_json.as_deref().map(str::len).unwrap_or(0) > 2 * 1024 * 1024 {
+        return Err("复盘报告数据超出安全上限（2 MiB）".to_string());
+    }
     crate::entitlement_guard::require_ai_coach(&app).await?;
-    let cfg = state.get_config(&app)?;
-    let api_key = state.get_api_key(&app);
     let request_id = req
         .request_id
         .clone()
@@ -2186,11 +2364,14 @@ pub async fn coach_explain_game_review(
     let finish_id = request_id.clone();
     let cancel = state.begin_request(request_id.clone());
     let state_clone = state.inner().clone();
+    let state_for_blocking = state_clone.clone();
     let games_state = games.inner().clone();
     let cloud_state = cloud.inner().clone();
     let app_clone = app.clone();
 
     let result = tauri::async_runtime::spawn_blocking(move || {
+        let cfg = state_for_blocking.get_config(&app_clone)?;
+        let api_key = state_for_blocking.get_api_key(&app_clone);
         let t0 = Instant::now();
         let evidence = build_game_review_evidence(
             req.red_player.as_deref().unwrap_or("红方"),
@@ -2340,23 +2521,30 @@ pub async fn coach_mcp_set_enabled(
     if enabled {
         crate::entitlement_guard::require_ai_coach(&app).await?;
     }
-    let mut cfg = state.get_config(&app)?;
-    if let Some(p) = port {
-        if p < 1024 {
-            return Err("端口号须在 1024–65535 之间".to_string());
+    let state_owned = state.inner().clone();
+    let app2 = app.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let mut cfg = state_owned.get_config(&app2)?;
+        if let Some(p) = port {
+            if p < 1024 {
+                return Err("端口号须在 1024–65535 之间".to_string());
+            }
+            cfg.mcp_port = p;
         }
-        cfg.mcp_port = p;
-    }
-    cfg.mcp_enabled = enabled;
-    state.mcp_allowed.store(enabled, Ordering::SeqCst);
+        cfg.mcp_enabled = enabled;
+        state_owned.mcp_allowed.store(enabled, Ordering::SeqCst);
 
-    if enabled || cfg.broadcast.enabled {
-        state.start_mcp_server(app.clone(), cfg.mcp_port)?;
-    } else {
-        state.stop_mcp_server();
-    }
-    save_config(&app, &cfg)?;
-    state.set_cached_config(cfg);
+        if enabled || cfg.broadcast.enabled {
+            state_owned.start_mcp_server(app2.clone(), cfg.mcp_port)?;
+        } else {
+            state_owned.stop_mcp_server();
+        }
+        save_config(&app2, &cfg)?;
+        state_owned.set_cached_config(cfg);
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("切换 MCP 服务失败：{e}"))??;
     coach_mcp_status(app, state).await
 }
 
@@ -2369,24 +2557,42 @@ pub async fn coach_broadcast_set_config(
     if patch.enabled == Some(true) {
         crate::entitlement_guard::require_live_broadcast(&app).await?;
     }
-    let mut cfg = state.get_config(&app)?;
-    let prev_safety = cfg.broadcast.safety_mode;
-    cfg.broadcast.apply_patch(patch)?;
-    if !cfg.broadcast.enabled
-        || (prev_safety != BroadcastSafetyMode::SelfPlaySafe
-            && cfg.broadcast.safety_mode == BroadcastSafetyMode::SelfPlaySafe)
-    {
-        state.cancel_active_broadcast_request(None);
-        state.broadcast.bump_epoch();
-    }
-    if cfg.broadcast.enabled || cfg.mcp_enabled {
-        state.start_mcp_server(app.clone(), cfg.mcp_port)?;
-    } else {
-        state.stop_mcp_server();
-    }
-    save_config(&app, &cfg)?;
-    state.set_cached_config(cfg.clone());
-    Ok(config_to_dto(&app, state.inner(), &cfg))
+    let state_owned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = state_owned.get_config(&app)?;
+        let prev_safety = cfg.broadcast.safety_mode;
+        let auth_header_patch = patch.auth_header.clone();
+        cfg.broadcast.apply_patch(patch)?;
+        if let Some(raw_auth) = auth_header_patch {
+            BroadcastAuthVault::save(&app, &raw_auth)?;
+            cfg.broadcast.has_auth_header = !raw_auth.trim().is_empty();
+            cfg.broadcast.auth_header.clear();
+        } else if !cfg.broadcast.auth_header.trim().is_empty() {
+            // Migrate any legacy plaintext auth_header from coach.json into Keyring/vault.
+            let legacy = std::mem::take(&mut cfg.broadcast.auth_header);
+            let _ = BroadcastAuthVault::save(&app, &legacy);
+            cfg.broadcast.has_auth_header = true;
+        } else {
+            cfg.broadcast.has_auth_header = BroadcastAuthVault::load(&app).is_some();
+        }
+        if !cfg.broadcast.enabled
+            || (prev_safety != BroadcastSafetyMode::SelfPlaySafe
+                && cfg.broadcast.safety_mode == BroadcastSafetyMode::SelfPlaySafe)
+        {
+            state_owned.cancel_active_broadcast_request(None);
+            state_owned.broadcast.bump_epoch();
+        }
+        if cfg.broadcast.enabled || cfg.mcp_enabled {
+            state_owned.start_mcp_server(app.clone(), cfg.mcp_port)?;
+        } else {
+            state_owned.stop_mcp_server();
+        }
+        save_config(&app, &cfg)?;
+        state_owned.set_cached_config(cfg.clone());
+        Ok(config_to_dto(&app, &state_owned, &cfg))
+    })
+    .await
+    .map_err(|e| format!("更新直播配置失败：{e}"))?
 }
 
 #[tauri::command]
@@ -2402,24 +2608,29 @@ pub async fn coach_broadcast_status(
     app: AppHandle,
     state: State<'_, CoachState>,
 ) -> Result<CoachBroadcastStatusDto, String> {
-    let cfg = state.get_config(&app)?;
-    let (local_server_running, active_port) = state.is_mcp_running();
-    let port = active_port.unwrap_or(cfg.mcp_port);
-    Ok(CoachBroadcastStatusDto {
-        config: cfg.broadcast,
-        local_server_running,
-        overlay_url: format!(
-            "http://127.0.0.1:{port}/live/overlay?token={}",
-            state.mcp_token
-        ),
-        events_url: format!(
-            "http://127.0.0.1:{port}/live/events?token={}",
-            state.mcp_token
-        ),
-        auth_token: state.mcp_token.as_ref().clone(),
-        sse_clients: state.broadcast.sse_hub.client_count(),
-        stats: state.broadcast.stats_snapshot(),
+    let state_owned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let cfg = state_owned.get_config(&app)?;
+        let (local_server_running, active_port) = state_owned.is_mcp_running();
+        let port = active_port.unwrap_or(cfg.mcp_port);
+        Ok(CoachBroadcastStatusDto {
+            config: sanitized_broadcast_dto(&app, &cfg.broadcast),
+            local_server_running,
+            overlay_url: format!(
+                "http://127.0.0.1:{port}/live/overlay?token={}",
+                state_owned.broadcast_token
+            ),
+            events_url: format!(
+                "http://127.0.0.1:{port}/live/events?token={}",
+                state_owned.broadcast_token
+            ),
+            auth_token: state_owned.broadcast_token.as_ref().clone(),
+            sse_clients: state_owned.broadcast.sse_hub.client_count(),
+            stats: state_owned.broadcast.stats_snapshot(),
+        })
     })
+    .await
+    .map_err(|e| format!("读取直播状态失败：{e}"))?
 }
 
 #[tauri::command]
@@ -2430,14 +2641,26 @@ pub async fn coach_broadcast_test(
     override_config: Option<CoachBroadcastConfigPatch>,
 ) -> Result<BroadcastTestResponse, String> {
     crate::entitlement_guard::require_live_broadcast(&app).await?;
-    let mut cfg = state.get_config(&app)?.broadcast;
-    if let Some(patch) = override_config {
-        cfg.apply_patch(patch)?;
-    }
+    let state_owned = state.inner().clone();
     let dispatcher = Arc::clone(&state.broadcast);
-    tauri::async_runtime::spawn_blocking(move || dispatcher.send_test(&cfg, text.as_deref()))
-        .await
-        .map_err(|e| format!("测试直播数字人推送任务异常：{e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = state_owned.get_config(&app)?.broadcast;
+        let has_override_auth = override_config
+            .as_ref()
+            .and_then(|p| p.auth_header.as_deref())
+            .is_some();
+        if let Some(patch) = override_config {
+            cfg.apply_patch(patch)?;
+        }
+        if !has_override_auth && cfg.auth_header.trim().is_empty() {
+            if let Some(saved_auth) = BroadcastAuthVault::load(&app) {
+                cfg.auth_header = saved_auth;
+            }
+        }
+        dispatcher.send_test(&cfg, text.as_deref())
+    })
+    .await
+    .map_err(|e| format!("测试直播数字人推送任务异常：{e}"))?
 }
 
 #[tauri::command]
@@ -2447,9 +2670,14 @@ pub async fn coach_broadcast_narrate_move(
     req: BroadcastNarrateMoveRequest,
 ) -> Result<BroadcastNarrateMoveResponse, String> {
     crate::entitlement_guard::require_live_broadcast(&app).await?;
-    let cfg = state.get_config(&app)?;
+    let mut cfg = state.get_config(&app)?;
     if !cfg.broadcast.enabled {
         return Err("直播数字人推送尚未开启".to_string());
+    }
+    if cfg.broadcast.auth_header.trim().is_empty() {
+        if let Some(saved_auth) = BroadcastAuthVault::load(&app) {
+            cfg.broadcast.auth_header = saved_auth;
+        }
     }
     let api_key = state.get_api_key(&app);
     let request_id = req
@@ -2788,5 +3016,33 @@ mod tests {
         assert_eq!(ranked[1].tag.as_deref(), Some("推理偏慢"));
         assert_eq!(ranked[2].id, "qwen2.5:1.5b");
         assert_eq!(ranked[2].tag.as_deref(), Some("尺寸偏小"));
+    }
+
+    #[test]
+    fn same_url_origin_distinguishes_hosts_schemes_and_ports() {
+        assert!(same_url_origin(
+            "https://api.deepseek.com/v1",
+            "https://API.DEEPSEEK.COM:443/v1/chat/completions"
+        ));
+        assert!(!same_url_origin(
+            "https://api.deepseek.com/v1",
+            "https://evil.example.com/v1"
+        ));
+        assert!(!same_url_origin(
+            "https://api.deepseek.com/v1",
+            "http://api.deepseek.com/v1"
+        ));
+        assert!(!same_url_origin(
+            "http://127.0.0.1:11434/v1",
+            "http://127.0.0.1:11435/v1"
+        ));
+    }
+
+    #[test]
+    fn coach_state_uses_distinct_mcp_and_broadcast_tokens() {
+        let state = CoachState::default();
+        assert_ne!(state.mcp_token.as_str(), state.broadcast_token.as_str());
+        assert_eq!(state.mcp_token.len(), 64);
+        assert_eq!(state.broadcast_token.len(), 64);
     }
 }

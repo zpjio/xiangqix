@@ -463,7 +463,8 @@ pub fn sample_board_cells_rectified_nchw_into(
                         h_mat.transform(bf + u, br + v)
                     };
                     let dst = py * dim + px;
-                    let Some((raw_x, raw_y)) = pt else {
+                    let Some((raw_x, raw_y)) = pt.filter(|(x, y)| x.is_finite() && y.is_finite())
+                    else {
                         tensor[base + dst] = 0.0;
                         tensor[base + plane + dst] = 0.0;
                         tensor[base + 2 * plane + dst] = 0.0;

@@ -191,7 +191,7 @@ fn engine_loop(
                             }
                             None => (0, false),
                         };
-                        let _ = input_tx.send(Input::Engine {
+                        let _ = input_tx.try_send(Input::Engine {
                             epoch,
                             ev: EngineEvent::Info {
                                 depth: info.depth.unwrap_or(0),
@@ -244,6 +244,11 @@ fn compute_link_engine_resources(
     // Reserve 1-2 cores for capture + vision so AutoPlay search never starves board tracking.
     let vision_reserve = if available_cores >= 6 { 2 } else { 1 };
     let max_exclusive_threads = available_cores.saturating_sub(vision_reserve).max(1);
+    let default_exclusive_threads = if available_cores <= 4 {
+        max_exclusive_threads.clamp(1, 2)
+    } else {
+        max_exclusive_threads.clamp(1, 8)
+    };
     let threads = if shared_with_study {
         configured_threads
             .map(|t| (t / 2).max(1))
@@ -251,12 +256,19 @@ fn compute_link_engine_resources(
     } else {
         configured_threads
             .map(|t| t.clamp(1, max_exclusive_threads))
-            .unwrap_or_else(|| max_exclusive_threads.clamp(1, 8))
+            .unwrap_or(default_exclusive_threads)
     };
+    const MAX_LINK_HASH_MB: u32 = 2048;
+    let default_exclusive_hash = if available_cores <= 4 { 128 } else { 256 };
+    let default_shared_hash = if available_cores <= 4 { 64 } else { 128 };
     let hash_mb = if shared_with_study {
-        configured_hash_mb.map(|h| (h / 2).max(32)).unwrap_or(128)
+        configured_hash_mb
+            .map(|h| (h / 2).clamp(32, MAX_LINK_HASH_MB / 2))
+            .unwrap_or(default_shared_hash)
     } else {
-        configured_hash_mb.map(|h| h.max(64)).unwrap_or(256)
+        configured_hash_mb
+            .map(|h| h.clamp(64, MAX_LINK_HASH_MB))
+            .unwrap_or(default_exclusive_hash)
     };
     (threads, hash_mb)
 }

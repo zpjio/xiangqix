@@ -218,6 +218,9 @@ export function useCloudSyncController({
     });
   }, [isTauri, refreshMeta, refreshStatus]);
 
+  const statusRef = useRef(status);
+  statusRef.current = status;
+
   useEffect(() => {
     if (!isTauri || !status?.signedIn) return;
     const isWindowVisible = () =>
@@ -233,12 +236,14 @@ export function useCloudSyncController({
         });
     };
     const maybeAutoSync = () => {
+      const current = statusRef.current;
+      if (!current?.signedIn) return;
       const now = Date.now();
       const visible = isWindowVisible();
       const targetInterval = visible ? AUTO_SYNC_INTERVAL_MS : BACKGROUND_SYNC_INTERVAL_MS;
       if (now - lastAutoSyncAttemptRef.current < AUTO_SYNC_MIN_GAP_MS) return;
-      const stale = !status.lastSyncAt || now - status.lastSyncAt > targetInterval;
-      if ((visible && status.dirtyCount > 0) || stale) {
+      const stale = !current.lastSyncAt || now - current.lastSyncAt > targetInterval;
+      if ((visible && current.dirtyCount > 0) || stale) {
         lastAutoSyncAttemptRef.current = now;
         void syncNow(true);
       }
@@ -270,7 +275,7 @@ export function useCloudSyncController({
       window.removeEventListener('focus', onWake);
       document.removeEventListener('visibilitychange', onWake);
     };
-  }, [isTauri, refreshStatus, status?.dirtyCount, status?.lastSyncAt, status?.signedIn, syncNow]);
+  }, [isTauri, refreshStatus, status?.signedIn, syncNow]);
 
   const createQr = useCallback(async (): Promise<CloudQrTicket> => {
     setError(null);

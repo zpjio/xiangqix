@@ -727,6 +727,13 @@ fn probe_window_target(
     (board_score, thumbnail_base64)
 }
 
+fn reject_ipc_replay_spec(spec: &SourceSpec) -> Result<(), String> {
+    if matches!(spec, SourceSpec::Replay(_)) {
+        return Err("出于安全策略，桌面端连线不支持通过 IPC 直接读取本地回放路径".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn link_preview_target(
     app: AppHandle,
@@ -737,20 +744,22 @@ pub async fn link_preview_target(
     profile_id: Option<String>,
     orientation_override: Option<Orientation>,
 ) -> Result<TargetPreviewDto, String> {
+    reject_ipc_replay_spec(&spec)?;
     let link_state = link_state.inner().clone();
     let games_state = games_state.inner().clone();
     let cloud_state = cloud.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        if matches!(spec, SourceSpec::Camera(_)) {
-            let mut access = access::from_cloud(&app, &games_state, &cloud_state);
-            if !access.can_camera {
-                let _ =
-                    cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
-                access = access::from_cloud(&app, &games_state, &cloud_state);
-            }
-            if !access.can_camera {
-                return Err(access::deny_camera_msg().to_string());
-            }
+        let mut access = access::from_cloud(&app, &games_state, &cloud_state);
+        let need_camera = matches!(spec, SourceSpec::Camera(_));
+        if !access.can_observe || (need_camera && !access.can_camera) {
+            let _ = cloud_sync::try_refresh_entitlements_blocking(&app, &games_state, &cloud_state);
+            access = access::from_cloud(&app, &games_state, &cloud_state);
+        }
+        if !access.can_observe {
+            return Err(access::deny_observe_msg().to_string());
+        }
+        if need_camera && !access.can_camera {
+            return Err(access::deny_camera_msg().to_string());
         }
         let (source_info, cf) = if matches!(spec, SourceSpec::Camera(_)) {
             link_state.grab_preview_camera(&spec)?
@@ -995,9 +1004,13 @@ pub async fn link_correct_preview_squares(
     };
 
     tauri::async_runtime::spawn_blocking(move || {
+        let access = access::from_cloud(&app, &games_state, &cloud_state);
+        if !access.can_observe {
+            return Err(access::deny_observe_msg().to_string());
+        }
         let is_camera = matches!(args.spec, Some(SourceSpec::Camera(_)))
             || access::is_active_camera(&link_state);
-        if is_camera && !access::from_cloud(&app, &games_state, &cloud_state).can_camera {
+        if is_camera && !access.can_camera {
             return Err(access::deny_camera_msg().to_string());
         }
         // Active live session path: apply corrections directly into the live vision worker
@@ -1047,6 +1060,7 @@ pub async fn link_correct_preview_squares(
         let spec = args
             .spec
             .ok_or_else(|| "当前无活跃会话且未提供目标源，无法应用校准".to_string())?;
+        reject_ipc_replay_spec(&spec)?;
         let mut src = open_source(&spec).map_err(|e| e.to_string())?;
         let source_info = src.describe();
         let cf = src.grab().map_err(|e| e.to_string())?;
@@ -1181,6 +1195,7 @@ pub async fn link_start(
     args: LinkStartArgs,
     on_event: Channel<LinkEvent>,
 ) -> Result<LinkStatusSnapshot, String> {
+    reject_ipc_replay_spec(&args.spec)?;
     let link_state = link_state.inner().clone();
     let engine_state = Arc::clone(engine_state.inner());
     let games_state = games_state.inner().clone();
@@ -1254,7 +1269,12 @@ pub async fn link_stop(app: AppHandle, link_state: State<'_, LinkState>) -> Resu
 
 #[tauri::command]
 pub async fn link_release_preview_camera(link_state: State<'_, LinkState>) -> Result<(), String> {
-    link_state.release_preview_camera();
+    let link_state = link_state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        link_state.release_preview_camera();
+    })
+    .await
+    .map_err(|e| format!("释放预览摄像头失败：{e}"))?;
     Ok(())
 }
 
@@ -1271,28 +1291,35 @@ pub fn link_resume(link_state: State<'_, LinkState>) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub fn link_set_mode(
+pub async fn link_set_mode(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
     mode: LinkMode,
 ) -> Result<LinkConfig, String> {
-    let access = access::from_cloud(&app, games.inner(), cloud.inner());
-    let mut mode = mode.normalized();
-    if mode == LinkMode::AutoPlay && !access.can_autoplay {
-        return Err(access::deny_autoplay_msg().to_string());
-    }
-    if !access.can_observe {
-        return Err(access::deny_observe_msg().to_string());
-    }
-    let mut cfg = link_state.get_config(&app)?;
-    cfg.mode = mode;
-    access::clamp_config_mode(&mut cfg, access);
-    mode = cfg.mode;
-    link_state.save_config(&app, &cfg)?;
-    let _ = link_state.send_command(Command::SetMode { mode });
-    Ok(cfg)
+    let link_state = link_state.inner().clone();
+    let games = games.inner().clone();
+    let cloud = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let access = access::from_cloud(&app, &games, &cloud);
+        let mut mode = mode.normalized();
+        if mode == LinkMode::AutoPlay && !access.can_autoplay {
+            return Err(access::deny_autoplay_msg().to_string());
+        }
+        if !access.can_observe {
+            return Err(access::deny_observe_msg().to_string());
+        }
+        let mut cfg = link_state.get_config(&app)?;
+        cfg.mode = mode;
+        access::clamp_config_mode(&mut cfg, access);
+        mode = cfg.mode;
+        link_state.save_config(&app, &cfg)?;
+        let _ = link_state.send_command(Command::SetMode { mode });
+        Ok(cfg)
+    })
+    .await
+    .map_err(|e| format!("切换连线模式失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1323,20 +1350,27 @@ pub fn link_accept_autoplay_risk(
 }
 
 #[tauri::command]
-pub fn link_confirm_autoplay_session(
+pub async fn link_confirm_autoplay_session(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
     confirmed: bool,
 ) -> Result<(), String> {
-    if confirmed {
-        let access = access::from_cloud(&app, games.inner(), cloud.inner());
-        if !access.can_autoplay {
-            return Err(access::deny_autoplay_msg().to_string());
+    let link_state = link_state.inner().clone();
+    let games = games.inner().clone();
+    let cloud = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if confirmed {
+            let access = access::from_cloud(&app, &games, &cloud);
+            if !access.can_autoplay {
+                return Err(access::deny_autoplay_msg().to_string());
+            }
         }
-    }
-    link_state.send_command(Command::ConfirmAutoPlaySession { confirmed })
+        link_state.send_command(Command::ConfirmAutoPlaySession { confirmed })
+    })
+    .await
+    .map_err(|e| format!("确认自动走棋会话失败：{e}"))?
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -1480,58 +1514,77 @@ pub fn link_sync_our_turn(link_state: State<'_, LinkState>) -> Result<(), String
 }
 
 #[tauri::command]
-pub fn link_get_config(
+pub async fn link_get_config(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
 ) -> Result<LinkConfig, String> {
-    let mut cfg = link_state.get_config(&app)?;
-    let access = access::from_cloud(&app, games.inner(), cloud.inner());
-    access::clamp_config_mode(&mut cfg, access);
-    Ok(cfg)
+    let link_state = link_state.inner().clone();
+    let games = games.inner().clone();
+    let cloud = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut cfg = link_state.get_config(&app)?;
+        let access = access::from_cloud(&app, &games, &cloud);
+        access::clamp_config_mode(&mut cfg, access);
+        Ok(cfg)
+    })
+    .await
+    .map_err(|e| format!("读取连线配置失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_set_config(
+pub async fn link_set_config(
     app: AppHandle,
     link_state: State<'_, LinkState>,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
     mut config: LinkConfig,
 ) -> Result<LinkConfig, String> {
-    if let Some(endpoint) = config
-        .advanced
-        .cloud_book_endpoint
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        xq_cloudbook::validate_http_endpoint(endpoint).map_err(|e| format!("云库地址无效：{e}"))?;
-    }
-    if let Some(mirror) = config
-        .advanced
-        .model_mirror_url
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        xq_cloudbook::validate_http_endpoint(mirror)
-            .map_err(|e| format!("模型镜像地址无效：{e}"))?;
-    }
-    let access = access::from_cloud(&app, games.inner(), cloud.inner());
-    access::clamp_config_mode(&mut config, access);
-    link_state.save_config(&app, &config)?;
-    link_state.get_config(&app)
+    let link_state = link_state.inner().clone();
+    let games = games.inner().clone();
+    let cloud = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(endpoint) = config
+            .advanced
+            .cloud_book_endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            xq_cloudbook::validate_http_endpoint(endpoint)
+                .map_err(|e| format!("云库地址无效：{e}"))?;
+        }
+        if let Some(mirror) = config
+            .advanced
+            .model_mirror_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            xq_cloudbook::validate_http_endpoint(mirror)
+                .map_err(|e| format!("模型镜像地址无效：{e}"))?;
+        }
+        let access = access::from_cloud(&app, &games, &cloud);
+        access::clamp_config_mode(&mut config, access);
+        link_state.save_config(&app, &config)?;
+        link_state.get_config(&app)
+    })
+    .await
+    .map_err(|e| format!("保存连线配置失败：{e}"))?
 }
 
 #[tauri::command]
-pub fn link_access(
+pub async fn link_access(
     app: AppHandle,
     games: State<'_, GamesState>,
     cloud: State<'_, CloudSyncState>,
 ) -> Result<LinkAccess, String> {
-    Ok(access::from_cloud(&app, games.inner(), cloud.inner()))
+    let games = games.inner().clone();
+    let cloud = cloud.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || Ok(access::from_cloud(&app, &games, &cloud)))
+        .await
+        .map_err(|e| format!("读取连线权限失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1642,7 +1695,26 @@ pub(crate) fn summarize_link_sessions_dir(
         ..Default::default()
     };
 
-    if let Ok(content) = fs::read_to_string(session_path.join("events.jsonl")) {
+    const MAX_DIAG_TAIL_BYTES: u64 = 256 * 1024;
+    let tail_text = (|| -> Option<String> {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let mut f = fs::File::open(session_path.join("events.jsonl")).ok()?;
+        let len = f.metadata().ok()?.len();
+        let truncated = len > MAX_DIAG_TAIL_BYTES;
+        if truncated {
+            f.seek(SeekFrom::End(-(MAX_DIAG_TAIL_BYTES as i64))).ok()?;
+        }
+        let mut buf = Vec::with_capacity(len.min(MAX_DIAG_TAIL_BYTES) as usize);
+        f.read_to_end(&mut buf).ok()?;
+        let mut s = String::from_utf8_lossy(&buf).into_owned();
+        if truncated {
+            if let Some(idx) = s.find('\n') {
+                s = s[idx + 1..].to_string();
+            }
+        }
+        Some(s)
+    })();
+    if let Some(content) = tail_text {
         for line in content.lines() {
             let line = line.trim();
             if line.is_empty() {
@@ -1754,15 +1826,19 @@ pub(crate) fn summarize_link_sessions_dir(
 }
 
 #[tauri::command]
-pub fn link_recent_diagnostics(
+pub async fn link_recent_diagnostics(
     app: AppHandle,
     max_events: Option<usize>,
 ) -> Result<LinkDiagnosticsSummaryDto, String> {
-    let sessions_dir = LinkState::sessions_dir(&app)?;
-    Ok(summarize_link_sessions_dir(
-        &sessions_dir,
-        max_events.unwrap_or(25),
-    ))
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions_dir = LinkState::sessions_dir(&app)?;
+        Ok(summarize_link_sessions_dir(
+            &sessions_dir,
+            max_events.unwrap_or(25),
+        ))
+    })
+    .await
+    .map_err(|e| format!("读取连线诊断日志失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1823,38 +1899,41 @@ pub async fn link_relaunch_app(
 }
 
 #[tauri::command]
-pub fn link_list_profiles(app: AppHandle) -> Result<Vec<ProfileSummaryDto>, String> {
-    let root = LinkState::profiles_dir(&app)?;
-    if !root.exists() {
-        return Ok(Vec::new());
-    }
-    let mut out = Vec::new();
-    for entry in fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
-        let dir = entry.path();
-        if !dir.is_dir() {
-            continue;
+pub async fn link_list_profiles(app: AppHandle) -> Result<Vec<ProfileSummaryDto>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = LinkState::profiles_dir(&app)?;
+        if !root.exists() {
+            return Ok(Vec::new());
         }
-        let Some(id) = dir.file_name().and_then(|s| s.to_str()).map(String::from) else {
-            continue;
-        };
-        if let Ok(prof) = load_profile(&app, &id) {
-            let has_templates = dir.join("templates").join("templates.json").is_file();
-            out.push(ProfileSummaryDto {
-                id,
-                name: prof.name,
-                app_name: prof.app_name,
-                has_templates,
-                orientation: prof.orientation,
-            });
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&root).map_err(|e| e.to_string())?.flatten() {
+            let dir = entry.path();
+            if !dir.is_dir() {
+                continue;
+            }
+            let Some(id) = dir.file_name().and_then(|s| s.to_str()).map(String::from) else {
+                continue;
+            };
+            if let Ok(prof) = load_profile(&app, &id) {
+                let has_templates = dir.join("templates").join("templates.json").is_file();
+                out.push(ProfileSummaryDto {
+                    id,
+                    name: prof.name,
+                    app_name: prof.app_name,
+                    has_templates,
+                    orientation: prof.orientation,
+                });
+            }
         }
-    }
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(out)
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(out)
+    })
+    .await
+    .map_err(|e| format!("读取连线配置列表失败：{e}"))?
 }
 
-#[tauri::command]
-pub fn link_save_profile(
-    app: AppHandle,
+fn save_profile_blocking(
+    app: &AppHandle,
     mut profile: TargetProfile,
 ) -> Result<TargetProfile, String> {
     let id = sanitize_id(if profile.id.trim().is_empty() {
@@ -1865,19 +1944,33 @@ pub fn link_save_profile(
     profile.id = id.clone();
     profile.schema_version = 1;
     profile.brand = "xiangqix.com".to_string();
-    let dir = LinkState::profiles_dir(&app)?.join(&id);
+    let dir = LinkState::profiles_dir(app)?.join(&id);
     let json = serde_json::to_string_pretty(&profile).map_err(|e| e.to_string())?;
     crate::download::atomic_write_bytes(&dir.join("profile.json"), json.as_bytes())?;
     Ok(profile)
 }
 
 #[tauri::command]
-pub fn link_delete_profile(app: AppHandle, profile_id: String) -> Result<(), String> {
-    let dir = LinkState::profiles_dir(&app)?.join(sanitize_id(&profile_id));
-    if dir.exists() {
-        fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    Ok(())
+pub async fn link_save_profile(
+    app: AppHandle,
+    profile: TargetProfile,
+) -> Result<TargetProfile, String> {
+    tauri::async_runtime::spawn_blocking(move || save_profile_blocking(&app, profile))
+        .await
+        .map_err(|e| format!("保存连线配置失败：{e}"))?
+}
+
+#[tauri::command]
+pub async fn link_delete_profile(app: AppHandle, profile_id: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dir = LinkState::profiles_dir(&app)?.join(sanitize_id(&profile_id));
+        if dir.exists() {
+            fs::remove_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("删除连线配置失败：{e}"))?
 }
 
 #[tauri::command]
@@ -1940,7 +2033,7 @@ pub async fn link_import_profile_zip(app: AppHandle) -> Result<Option<ProfileSum
         let prof_text =
             String::from_utf8(prof_bytes).map_err(|e| format!("profile.json 编码无效：{e}"))?;
         let prof: TargetProfile = serde_json::from_str(&prof_text).map_err(|e| e.to_string())?;
-        let saved = link_save_profile(app.clone(), prof)?;
+        let saved = save_profile_blocking(&app, prof)?;
         let dir = LinkState::profiles_dir(&app)?.join(&saved.id);
         let tpl_bytes = match archive.by_name("templates/templates.json") {
             Ok(tpl_entry) => Some(read_zip_entry_capped(
@@ -2000,7 +2093,7 @@ pub async fn link_capture_templates_from_fen(
         });
         prof.orientation = Some(orientation);
         prof.geometry = Some(geom);
-        let _ = link_save_profile(app.clone(), prof);
+        let _ = save_profile_blocking(&app, prof);
 
         link_state.save_active_cache_templates(&app, &bank);
         link_state.notify_vision(VisionControlMsg::Templates(bank));
@@ -2390,5 +2483,14 @@ mod tests {
         assert_eq!(summary.recent_issues[1].kind, "paused");
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn reject_ipc_replay_spec_blocks_replay_and_allows_live_sources() {
+        let replay = xq_link_capture::SourceSpec::Replay(std::path::PathBuf::from("/etc"));
+        assert!(super::reject_ipc_replay_spec(&replay).is_err());
+
+        let monitor = xq_link_capture::SourceSpec::Monitor(0);
+        assert!(super::reject_ipc_replay_spec(&monitor).is_ok());
     }
 }

@@ -633,50 +633,6 @@ pub async fn app_download_update(_app: AppHandle) -> Result<UpdateDownloadDto, S
     )
 }
 
-/// Open the verified installer. Keep this restricted to files downloaded by
-/// `app_download_update` so a malicious frontend cannot launch arbitrary paths.
-#[tauri::command]
-pub fn app_install_update(app: AppHandle, path: String) -> Result<(), String> {
-    let cache_root = app
-        .path()
-        .app_cache_dir()
-        .map_err(|e| format!("无法定位缓存目录：{e}"))?
-        .join("updates");
-    let root = cache_root
-        .canonicalize()
-        .map_err(|e| format!("下载目录不存在：{e}"))?;
-    let target = std::fs::canonicalize(&path).map_err(|e| format!("安装包不存在：{e}"))?;
-    if !target.starts_with(&root) || target == root || !target.is_file() {
-        return Err("只允许打开本应用下载的单个安装包文件".into());
-    }
-    let ext_ok = target
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| {
-            matches!(
-                e.to_ascii_lowercase().as_str(),
-                "dmg" | "exe" | "msi" | "appimage"
-            )
-        })
-        .unwrap_or(false);
-    if !ext_ok {
-        return Err("目标文件不是受支持的安装包格式，已拒绝打开".into());
-    }
-
-    #[cfg(target_os = "macos")]
-    let launched = std::process::Command::new("open").arg(&target).spawn();
-    #[cfg(target_os = "windows")]
-    let launched = std::process::Command::new(&target).spawn();
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let launched = std::process::Command::new("xdg-open")
-        .arg(target.parent().unwrap_or(&root))
-        .spawn();
-
-    launched
-        .map(|_| ())
-        .map_err(|e| format!("无法打开安装包：{e}"))
-}
-
 pub struct StagedAppUpdate {
     pub version: String,
     pub update: tauri_plugin_updater::Update,
@@ -744,14 +700,20 @@ pub async fn app_download_update_bundle(
         .map_err(|e| format!("下载更新包失败：{e}"))?;
 
     #[cfg(not(target_os = "windows"))]
-    let installed_on_disk = {
-        update
-            .install(&bytes)
-            .map_err(|e| format!("准备更新安装失败：{e}"))?;
-        true
+    let (update, bytes, installed_on_disk) = {
+        let update = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+            update
+                .install(&bytes)
+                .map_err(|e| format!("准备更新安装失败：{e}"))?;
+            Ok(update)
+        })
+        .await
+        .map_err(|e| format!("准备更新安装任务失败：{e}"))??;
+        // Release the 100-250 MB downloaded archive immediately once staged on disk.
+        (update, Vec::new(), true)
     };
     #[cfg(target_os = "windows")]
-    let installed_on_disk = false;
+    let (update, bytes, installed_on_disk) = (update, bytes, false);
 
     if let Ok(mut guard) = state.0.lock() {
         *guard = Some(StagedAppUpdate {
@@ -784,9 +746,15 @@ pub async fn app_install_staged_update(
     .ok_or_else(|| "尚未下载更新包，请先下载更新".to_string())?;
 
     if !staged.installed_on_disk {
-        if let Err(e) = staged.update.install(&staged.bytes) {
+        let install_res = tauri::async_runtime::spawn_blocking(move || {
+            let res = staged.update.install(&staged.bytes);
+            (staged, res)
+        })
+        .await
+        .map_err(|e| format!("安装更新任务失败：{e}"))?;
+        if let Err(e) = install_res.1 {
             if let Ok(mut guard) = state.0.lock() {
-                *guard = Some(staged);
+                *guard = Some(install_res.0);
             }
             return Err(format!("安装更新失败：{e}"));
         }

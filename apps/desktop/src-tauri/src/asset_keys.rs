@@ -110,13 +110,7 @@ impl AssetKeyVault {
 
     fn write_map_to_file(path: &Path, map: &BTreeMap<u32, String>) -> Result<(), String> {
         let json = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
-        crate::download::atomic_write_bytes(path, json.as_bytes())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        crate::download::atomic_write_secret_bytes(path, json.as_bytes())
     }
 
     fn load_map(app: &AppHandle) -> BTreeMap<u32, String> {
