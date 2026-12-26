@@ -31,11 +31,11 @@ use crate::VisionError;
 
 /// Maximum consecutive frames served from the lossless static-frame fast path
 /// before forcing a full localization + quality + classification refresh.
-pub const STATIC_FAST_PATH_MAX_STREAK: u8 = 30;
+pub const STATIC_FAST_PATH_MAX_STREAK: u8 = 60;
 
 /// Maximum wall-clock duration (ms) served from the static-frame fast path
-/// before forcing a periodic full health refresh (~2.5s regardless of FPS).
-pub const STATIC_FAST_PATH_MAX_AGE_MS: u64 = 2_500;
+/// before forcing a periodic full health refresh (~6s regardless of FPS).
+pub const STATIC_FAST_PATH_MAX_AGE_MS: u64 = 6_000;
 
 struct StaticFastPathCache {
     frame_dims: (u32, u32),
@@ -488,13 +488,18 @@ mod tests {
 
         // Next frame after STATIC_FAST_PATH_MAX_STREAK forces a full refresh pass.
         let hits_before_refresh = rec.static_fast_path_hits();
-        let obs_refresh = rec.process_frame(&frame1, 2000).expect("periodic refresh");
-        assert_eq!(obs_refresh.frame_ts_ms, 2000);
+        let refresh_ts = 1000 + (u64::from(STATIC_FAST_PATH_MAX_STREAK) + 1) * 60;
+        let obs_refresh = rec
+            .process_frame(&frame1, refresh_ts)
+            .expect("periodic refresh");
+        assert_eq!(obs_refresh.frame_ts_ms, refresh_ts);
         assert_eq!(rec.static_fast_path_hits(), hits_before_refresh);
 
         // Following identical frame resumes fast path.
-        let obs_resume = rec.process_frame(&frame1, 2060).expect("resume hit");
-        assert_eq!(obs_resume.frame_ts_ms, 2060);
+        let obs_resume = rec
+            .process_frame(&frame1, refresh_ts + 60)
+            .expect("resume hit");
+        assert_eq!(obs_resume.frame_ts_ms, refresh_ts + 60);
         assert_eq!(rec.static_fast_path_hits(), hits_before_refresh + 1);
 
         // Real board move immediately invalidates fast path and recognizes the new position.
@@ -503,7 +508,9 @@ mod tests {
         moved.apply(mv).expect("legal move");
         let frame2 = render_board(&moved, Orientation::RedBottom);
         let hits_before_move = rec.static_fast_path_hits();
-        let obs_move = rec.process_frame(&frame2, 2120).expect("moved frame");
+        let obs_move = rec
+            .process_frame(&frame2, refresh_ts + 120)
+            .expect("moved frame");
         assert_eq!(rec.static_fast_path_hits(), hits_before_move);
         assert_eq!(
             obs_move
@@ -516,7 +523,9 @@ mod tests {
         );
 
         // Settling frame after animation must not hit fast path until is_animating clears.
-        let obs_settle = rec.process_frame(&frame2, 2180).expect("settling frame");
+        let obs_settle = rec
+            .process_frame(&frame2, refresh_ts + 180)
+            .expect("settling frame");
         assert!(!obs_settle.quality.is_animating);
         if obs_move.quality.is_animating {
             assert_eq!(rec.static_fast_path_hits(), hits_before_move);
@@ -525,7 +534,9 @@ mod tests {
         // Suspension invalidates the static cache.
         rec.on_capture_suspended();
         let hits_after_suspend = rec.static_fast_path_hits();
-        let _ = rec.process_frame(&frame2, 2240).expect("post-suspend");
+        let _ = rec
+            .process_frame(&frame2, refresh_ts + 240)
+            .expect("post-suspend");
         assert_eq!(rec.static_fast_path_hits(), hits_after_suspend);
     }
 }

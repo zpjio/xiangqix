@@ -107,6 +107,10 @@ impl LatestFrameSlot {
         }
     }
 
+    fn try_take(&self) -> Option<(xq_link_capture::CapturedFrame, ScreenMap)> {
+        self.inner.lock().ok()?.take()
+    }
+
     fn take_wait(
         &self,
         stop: &AtomicBool,
@@ -1284,10 +1288,26 @@ fn spawn_vision_thread(
                             preferred_stm,
                             reply,
                         } => {
-                            let latest = last_snapshot
-                                .lock()
-                                .ok()
-                                .and_then(|sg| sg.as_ref().map(|s| (s.frame.clone(), s.screen_map)))
+                            // Prefer the freshest captured frame from `slot` over a potentially
+                            // stale `last_snapshot` so "继续走棋 / 重新识别" never re-syncs to
+                            // a pre-move frame from 0.5s ago.
+                            let latest = slot
+                                .try_take()
+                                .filter(|(cf, _)| {
+                                    cf.health
+                                        != xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+                                })
+                                .map(|(cf, map)| (cf.frame, map))
+                                .or_else(|| {
+                                    last_snapshot.lock().ok().and_then(|sg| {
+                                        sg.as_ref()
+                                            .filter(|s| {
+                                                s.capture_health
+                                                    != xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+                                            })
+                                            .map(|s| (s.frame.clone(), s.screen_map))
+                                    })
+                                })
                                 .or_else(|| {
                                     slot.take_wait(&stop_flag, Duration::from_millis(400))
                                         .map(|(cf, map)| (cf.frame, map))
@@ -1347,7 +1367,12 @@ fn spawn_vision_thread(
                                     );
                                     match obs_res {
                                         Ok(obs) => {
-                                            if let Some(fen) = fen_opt {
+                                            let clear_ready = diagnosis.stage
+                                                == RecognitionStage::Ready
+                                                && obs.visibility
+                                                    == xq_link_vision::BoardVisibility::Clear
+                                                && obs.low_conf_cells(0.60) < 4;
+                                            if let Some(fen) = fen_opt.filter(|_| clear_ready) {
                                                 let orient = obs.orientation;
                                                 let cursor = driver.cursor();
                                                 let _ = input_tx.send(Input::Observation {
@@ -1357,7 +1382,13 @@ fn spawn_vision_thread(
                                                 });
                                                 Ok((fen, orient, diagnosis))
                                             } else {
-                                                Err(diagnosis.stage_message)
+                                                let msg = if diagnosis.stage_message.is_empty() {
+                                                    "当前棋盘存在遮挡或识别置信度偏低，请移开遮挡后重试"
+                                                        .to_string()
+                                                } else {
+                                                    diagnosis.stage_message
+                                                };
+                                                Err(msg)
                                             }
                                         }
                                         Err(e) => Err(if diagnosis.stage_message.is_empty() {

@@ -117,12 +117,7 @@ fn engine_loop(
                     continue;
                 }
                 if let Some(h) = host.as_mut() {
-                    let base_fen = if req.start_fen.is_empty() {
-                        req.fen.as_str()
-                    } else {
-                        req.start_fen.as_str()
-                    };
-                    let move_refs: Vec<&str> = req.moves_uci.iter().map(String::as_str).collect();
+                    let (base_fen, move_refs) = resolve_safe_uci_position(&req);
                     if let Err(e) = h.position_fen(base_fen, &move_refs) {
                         let _ = input_tx.send(Input::Engine {
                             epoch: req.epoch,
@@ -364,9 +359,94 @@ fn ensure_host(
     Ok(())
 }
 
+fn same_board_and_stm(a: &xq_rules::Position, b: &xq_rules::Position) -> bool {
+    if a.side_to_move != b.side_to_move {
+        return false;
+    }
+    for rank in 0..xq_rules::RANKS {
+        for file in 0..xq_rules::FILES {
+            if let Some(sq) = xq_rules::Square::new(file, rank) {
+                if a.get(sq) != b.get(sq) {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Defense-in-depth guard before `position fen ... moves ...`: verify that
+/// `req.start_fen` + `req.moves_uci` legally replays to `req.fen`. If any move
+/// in the chain is illegal or diverges from `req.fen`, fall back to bare
+/// `(req.fen, [])` so the UCI engine never stalls on a stale board.
+fn resolve_safe_uci_position(req: &SearchReq) -> (&str, Vec<&str>) {
+    if req.start_fen.is_empty() || req.moves_uci.is_empty() {
+        return (req.fen.as_str(), Vec::new());
+    }
+    let (Ok(mut cur), Ok(target)) = (
+        xq_rules::Position::from_fen(&req.start_fen),
+        xq_rules::Position::from_fen(&req.fen),
+    ) else {
+        return (req.fen.as_str(), Vec::new());
+    };
+    let mut move_refs = Vec::with_capacity(req.moves_uci.len());
+    for uci in &req.moves_uci {
+        let Some(mv) = xq_rules::Move::from_uci(uci) else {
+            return (req.fen.as_str(), Vec::new());
+        };
+        if cur.apply(mv).is_err() {
+            return (req.fen.as_str(), Vec::new());
+        }
+        move_refs.push(uci.as_str());
+    }
+    if same_board_and_stm(&cur, &target) {
+        (req.start_fen.as_str(), move_refs)
+    } else {
+        (req.fen.as_str(), Vec::new())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_safe_uci_position_falls_back_on_broken_move_chain() {
+        let mut p1 = xq_rules::Position::start();
+        p1.apply(xq_rules::Move::from_uci("h2e2").unwrap()).unwrap();
+        let mut p2 = p1.clone();
+        p2.apply(xq_rules::Move::from_uci("h9g7").unwrap()).unwrap();
+
+        let budget = xq_link_core::time::SearchBudget {
+            soft_ms: 1000,
+            hard_ms: 3000,
+            wtime_ms: 1_800_000,
+            btime_ms: 1_800_000,
+            inc_ms: 5_000,
+        };
+        let valid_req = SearchReq {
+            epoch: 1,
+            fen: p2.to_fen(),
+            start_fen: xq_rules::Position::start().to_fen(),
+            moves_uci: vec!["h2e2".into(), "h9g7".into()],
+            budget,
+        };
+        let (base, moves) = resolve_safe_uci_position(&valid_req);
+        assert_eq!(base, valid_req.start_fen);
+        assert_eq!(moves, vec!["h2e2", "h9g7"]);
+
+        // Two Red moves in a row (corrupted after opposite-STM flip): must fall back to target FEN.
+        let broken_req = SearchReq {
+            epoch: 2,
+            fen: p2.to_fen(),
+            start_fen: xq_rules::Position::start().to_fen(),
+            moves_uci: vec!["h2e2".into(), "b0c2".into()],
+            budget,
+        };
+        let (base2, moves2) = resolve_safe_uci_position(&broken_req);
+        assert_eq!(base2, broken_req.fen);
+        assert!(moves2.is_empty());
+    }
 
     #[test]
     fn exclusive_autoplay_gets_full_hash_and_vision_headroom_threads() {

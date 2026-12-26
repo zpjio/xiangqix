@@ -792,7 +792,10 @@ impl HybridRecognizer {
             .map(|(g, _)| g.clone());
         let mut located = None;
         let mut ai_geom = pinned_geom;
-        if ai_geom.is_none() && effective_strategy == RecognitionStrategy::DetectorOnly {
+        if ai_geom.is_none()
+            && effective_strategy == RecognitionStrategy::DetectorOnly
+            && self.last_valid_geom.is_none()
+        {
             if let Some(loc_ai) = self.board_locator.as_mut() {
                 if let Ok(pred) = loc_ai.locate(frame) {
                     if let Some(g) = pred.geometry {
@@ -1388,6 +1391,10 @@ impl HybridRecognizer {
                     visibility,
                     skin_fingerprint: skin_fp,
                 };
+                if mean_c >= 0.80 && ai_occ == 0 && cells_have_valid_setup(&dec.cells) {
+                    self.last_valid_geom = Some(geom.clone());
+                    self.last_valid_geom_dims = Some((frame.width, frame.height));
+                }
                 if self.templates.is_none() && mean_c >= 0.88 && min_c >= 0.45 && ai_occ == 0 {
                     if let Some(pos) = [Color::Red, Color::Black]
                         .into_iter()
@@ -1738,10 +1745,29 @@ impl HybridRecognizer {
             }
         };
 
-        let stm = preferred_stm.unwrap_or(match obs.orientation {
-            Orientation::BlackBottom => Color::Black,
-            Orientation::RedBottom => Color::Red,
-        });
+        let start = Position::start();
+        let base_pos = obs.argmax_position_unchecked(Color::Red);
+        let same_board = |a: &Position, b: &Position| -> bool {
+            (0..RANKS).all(|r| {
+                (0..FILES).all(|f| {
+                    let sq = Square::new(f, r).expect("valid");
+                    a.get(sq) == b.get(sq)
+                })
+            })
+        };
+        let stm = if same_board(&base_pos, &start) {
+            Color::Red
+        } else if start.legal_moves().into_iter().any(|mv| {
+            let mut next = start.clone();
+            next.apply(mv).is_ok() && same_board(&base_pos, &next)
+        }) {
+            Color::Black
+        } else {
+            preferred_stm.unwrap_or(match obs.orientation {
+                Orientation::BlackBottom => Color::Black,
+                Orientation::RedBottom => Color::Red,
+            })
+        };
         let raw_pos = obs.argmax_position_unchecked(stm);
         let raw_fen = raw_pos.to_fen();
         let mut piece_count = 0u8;
@@ -4414,5 +4440,66 @@ mod tests {
                 "expected illegal square {sq} in problem_squares, got {flagged:?}"
             );
         }
+    }
+
+    #[test]
+    fn diagnose_observation_keeps_red_to_move_on_startpos_even_when_black_bottom() {
+        let make_obs_for = |pos: &Position, orientation: Orientation| {
+            let mut cells = [[CellDist::uniform(); 9]; 10];
+            for r in 0..RANKS {
+                for f in 0..FILES {
+                    let sq = Square::new(f, r).unwrap();
+                    let cls = CellClass::from_piece(pos.get(sq));
+                    let mut probs = [1e-4f32; 15];
+                    probs[cls.index()] = 0.99;
+                    cells[r as usize][f as usize] = CellDist { probs };
+                }
+            }
+            Observation {
+                frame_ts_ms: 1000,
+                geometry: BoardGeometry::from_affine(100.0, 80.0, 50.0, 50.0),
+                cells,
+                orientation,
+                quality: FrameQuality {
+                    blur_score: 120.0,
+                    mean_luma: 130.0,
+                    is_exposed_bad: false,
+                    motion_energy: 0.0,
+                    is_animating: false,
+                },
+                source: RecognizerUsed::Detector,
+                mean_confidence: 0.99,
+                min_confidence: 0.99,
+                drifted_cells: 0,
+                drifted_squares: 0,
+                visibility: BoardVisibility::Clear,
+                skin_fingerprint: None,
+            }
+        };
+
+        let rec = HybridRecognizer::new(None, None, RecognitionStrategy::Hybrid);
+        let start = Position::start();
+        let obs_start = make_obs_for(&start, Orientation::BlackBottom);
+        let report_start = rec.diagnose_observation(&Ok(obs_start), Some(Color::Black));
+        assert_eq!(report_start.stage, RecognitionStage::Ready);
+        let valid_start = report_start.valid_fen.expect("startpos valid_fen");
+        assert!(
+            valid_start.contains(" w "),
+            "startpos must remain Red to move even with BlackBottom + preferred_stm=Black, got: {valid_start}"
+        );
+
+        // After 1 legal Red opening move (c0e2), side-to-move must infer Black ('b').
+        let mut after_red = start.clone();
+        after_red
+            .apply(xq_rules::Move::from_uci("c0e2").unwrap())
+            .unwrap();
+        let obs_ply1 = make_obs_for(&after_red, Orientation::RedBottom);
+        let report_ply1 = rec.diagnose_observation(&Ok(obs_ply1), Some(Color::Red));
+        assert_eq!(report_ply1.stage, RecognitionStage::Ready);
+        let valid_ply1 = report_ply1.valid_fen.expect("ply1 valid_fen");
+        assert!(
+            valid_ply1.contains(" b "),
+            "1-ply Red opening must infer Black to move, got: {valid_ply1}"
+        );
     }
 }

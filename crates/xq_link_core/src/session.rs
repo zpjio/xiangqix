@@ -55,6 +55,7 @@ const USER_INTERVENED_RETRY_WINDOW_MS: u64 = 20_000;
 /// board back to the normal follow path so `decode_observation` can catch up
 /// via 1-ply / 2-ply recovery, and only pause if nothing advances in time.
 const VERIFY_CATCHUP_MS: u64 = 9_000;
+const VERIFY_CATCHUP_STARTPOS_MS: u64 = 4_000;
 
 #[derive(Clone, Debug)]
 struct DeferredAct {
@@ -1905,6 +1906,15 @@ impl Session {
                 // board was fine. Instead, hand it to the normal follow path
                 // for a bounded catch-up window; only pause if nothing advances.
                 if self.can_act() && self.state == SessionState::Tracking {
+                    let static_startpos = self.tracker.history.is_empty()
+                        && crate::decode::is_start_board_fen(&self.tracker.confirmed.to_fen())
+                        && obs.visibility == BoardVisibility::Clear
+                        && obs_matches_confirmed_high_conf(obs, &self.tracker.confirmed);
+                    let catchup_ms = if static_startpos {
+                        VERIFY_CATCHUP_STARTPOS_MS
+                    } else {
+                        VERIFY_CATCHUP_MS
+                    };
                     self.epoch = self.epoch.wrapping_add(1);
                     effects.push(Effect::Emit(LinkEvent::Warning {
                         message: format!("{reason}，正在自动追赶盘面"),
@@ -1918,7 +1928,7 @@ impl Session {
                     self.watchdog.on_search_stopped();
                     effects.push(Effect::StopSearch);
                     self.verify_catchup = Some((
-                        now_ms.saturating_add(VERIFY_CATCHUP_MS),
+                        now_ms.saturating_add(catchup_ms),
                         self.tracker.history.len(),
                     ));
                     // Let the follow path confirm the landed move(s); when it
@@ -2131,11 +2141,15 @@ impl Session {
             .on_search_started_with_budget(now_ms, budget.hard_ms);
         self.search_hard_deadline_ms =
             Some(now_ms.saturating_add(budget.hard_ms).saturating_add(6_000));
-        let start_fen = self.tracker.start_pos.to_fen();
-        let moves_uci = self.tracker.history.iter().map(|m| m.mv.to_uci()).collect();
+        let confirmed_fen = self.tracker.confirmed.to_fen();
+        let (start_fen, moves_uci) = if self.engine_error_retries > 0 {
+            (confirmed_fen.clone(), Vec::new())
+        } else {
+            self.tracker.engine_position_history()
+        };
         effects.push(Effect::Search(SearchReq {
             epoch: self.epoch,
-            fen: self.tracker.confirmed.to_fen(),
+            fen: confirmed_fen,
             start_fen,
             moves_uci,
             budget,
@@ -2294,8 +2308,15 @@ impl Session {
                 return;
             }
             self.verify_catchup = None;
+            let at_startpos = self.tracker.history.is_empty()
+                && crate::decode::is_start_board_fen(&self.tracker.confirmed.to_fen());
+            let message = if at_startpos {
+                "开局落子未生效（盘面追赶超时，请确认外部对局已点击「开始」且轮到己方行棋），已暂停自动走棋；就绪后点击「继续走棋」"
+            } else {
+                "自动落子未生效（盘面追赶超时，若当前在旁观或非己方执棋请改用观棋模式），已暂停自动走棋"
+            };
             effects.push(Effect::Emit(LinkEvent::Warning {
-                message: "自动落子未生效（盘面追赶超时，若当前在旁观或非己方执棋请改用观棋模式），已暂停自动走棋".into(),
+                message: message.into(),
             }));
             self.pause_with_reason(PauseReason::VerificationFailed, effects);
         }

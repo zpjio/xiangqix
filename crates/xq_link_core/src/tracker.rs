@@ -451,17 +451,29 @@ impl GameTracker {
                 };
             }
             let init_side = self.effective_our_side(obs);
-            if let Some(pos) = obs.argmax_position(init_side) {
-                self.force_resync(pos, init_side, obs.orientation);
-                self.mark_stm_uncertain_if_unknown();
-                return TrackerAction::InitialSynced {
-                    pos: self.confirmed.clone(),
-                    our_side: init_side,
-                    orientation: obs.orientation,
-                    is_new_game: false,
-                };
+            let occ = obs.occupied_confidence(0.55);
+            let clear_for_initial_sync = obs.visibility == BoardVisibility::Clear
+                && !obs.quality.is_animating
+                && obs.mean_confidence >= 0.80
+                && occ.mean_conf >= 0.78
+                && obs.low_conf_cells(0.60) <= 2;
+            if clear_for_initial_sync {
+                if let Some(pos) = obs.argmax_position(init_side) {
+                    self.force_resync(pos, init_side, obs.orientation);
+                    self.mark_stm_uncertain_if_unknown();
+                    return TrackerAction::InitialSynced {
+                        pos: self.confirmed.clone(),
+                        our_side: init_side,
+                        orientation: obs.orientation,
+                        is_new_game: false,
+                    };
+                }
             }
-            self.last_follow_status = "await_sync";
+            self.last_follow_status = if obs.visibility != BoardVisibility::Clear {
+                "occluded"
+            } else {
+                "await_sync"
+            };
             return TrackerAction::None;
         }
 
@@ -1507,9 +1519,78 @@ impl GameTracker {
         const MAX_HISTORY_PLIES: usize = 1000;
         if self.history.len() >= MAX_HISTORY_PLIES {
             let excess = self.history.len() - MAX_HISTORY_PLIES + 1;
+            if let Some(new_anchor) = self.history.get(excess - 1) {
+                self.start_pos = new_anchor.resulting.clone();
+            }
             self.history.drain(..excess);
         }
         self.history.push(entry);
+    }
+
+    /// Build a guaranteed-legal `(start_fen, moves_uci)` pair for the UCI engine
+    /// that replays cleanly to `self.confirmed`.
+    ///
+    /// Normally returns `(self.start_pos, self.history)`. If a mid-game turn flip
+    /// (e.g. `pending_opposite_stm`) or history discontinuity makes an earlier move
+    /// illegal when replayed from `start_pos`, automatically anchors at the longest
+    /// valid contiguous suffix ending at `self.confirmed` (falling back to bare
+    /// `(self.confirmed.to_fen(), vec![])` if the final transition itself is broken).
+    /// This prevents a corrupted UCI `position fen ... moves ...` chain from leaving
+    /// the engine stuck searching a stale board.
+    pub fn engine_position_history(&self) -> (String, Vec<String>) {
+        if self.history.is_empty() {
+            return (self.confirmed.to_fen(), Vec::new());
+        }
+        let same_state = |a: &Position, b: &Position| -> bool {
+            if a.side_to_move != b.side_to_move {
+                return false;
+            }
+            for rank in 0..xq_rules::RANKS {
+                for file in 0..xq_rules::FILES {
+                    if let Some(sq) = xq_rules::Square::new(file, rank) {
+                        if a.get(sq) != b.get(sq) {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        };
+        if !self
+            .history
+            .last()
+            .is_some_and(|last| same_state(&last.resulting, &self.confirmed))
+        {
+            return (self.confirmed.to_fen(), Vec::new());
+        }
+        let mut suffix_start = 0usize;
+        for i in (0..self.history.len()).rev() {
+            let prev = if i == 0 {
+                &self.start_pos
+            } else {
+                &self.history[i - 1].resulting
+            };
+            let mut next = prev.clone();
+            if next.apply(self.history[i].mv).is_err()
+                || !same_state(&next, &self.history[i].resulting)
+            {
+                suffix_start = i + 1;
+                break;
+            }
+        }
+        if suffix_start >= self.history.len() {
+            return (self.confirmed.to_fen(), Vec::new());
+        }
+        let anchor = if suffix_start == 0 {
+            &self.start_pos
+        } else {
+            &self.history[suffix_start - 1].resulting
+        };
+        let moves = self.history[suffix_start..]
+            .iter()
+            .map(|m| m.mv.to_uci())
+            .collect();
+        (anchor.to_fen(), moves)
     }
 
     /// Count how many times the position reached by playing `mv` from `self.confirmed`
