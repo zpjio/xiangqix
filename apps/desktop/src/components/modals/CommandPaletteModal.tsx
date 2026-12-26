@@ -120,7 +120,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
       },
       {
         id: 'cmd-live-analysis',
-        label: isAnalyzing ? '停止分析（当前局面实时 MultiPV）' : '开始分析（当前局面实时 MultiPV）',
+        label: isAnalyzing ? '停止分析（当前局面实时推演）' : '开始分析（当前局面实时推演）',
         shortcut: 'A',
         action: () => {
           onToggleLiveAnalysis?.();

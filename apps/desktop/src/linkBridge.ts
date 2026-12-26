@@ -567,7 +567,7 @@ export function formatHotkeyLabel(raw: string, isMac?: boolean): string {
     }
     return tok.length === 1 ? tok.toUpperCase() : tok;
   });
-  return mapped.join(' + ');
+  return mac ? mapped.join('') : mapped.join('+');
 }
 
 export async function linkSetMiniWindowMode(

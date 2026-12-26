@@ -769,7 +769,7 @@ pub async fn link_preview_target(
 
         let config = link_state.get_config(&app)?;
         let strategy = config.derived_recognition_strategy();
-        let (active_models, _) = load_active_ai_models_report(&app);
+        let (mut active_models, _) = load_active_ai_models_report(&app);
         let has_detector = active_models.is_any();
         let has_ai_board_locator = active_models.board_locator.is_some();
         let has_ai_board_grid = active_models.board_grid.is_some();
@@ -779,6 +779,33 @@ pub async fn link_preview_target(
             .as_deref()
             .and_then(|id| load_profile_templates(&app, id).ok())
             .flatten();
+
+        let pinned_camera_geom = matches!(spec, SourceSpec::Camera(_))
+            .then(|| load_pinned_geometry(&app, &cache_key))
+            .flatten();
+
+        // When AI board locator is installed (and user hasn't pinned camera corners or forced
+        // TemplateOnly), gate preview detection with the same AI plausibility check used by
+        // `probe_window_target`. Without this, `HybridRecognizer` runs classical grid-energy
+        // `BoardLocator::locate` first, which can lock onto chat-list rows (e.g. WeChat) and
+        // feed an out-of-distribution crop into `board_grid`.
+        let ai_gate_geom: Option<Option<BoardGeometry>> = if cf.health
+            != xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+            && pinned_camera_geom.is_none()
+            && strategy != xq_link_vision::RecognitionStrategy::TemplateOnly
+        {
+            active_models.board_locator.as_mut().map(|locator| {
+                locator.locate(&cf.frame).ok().and_then(|pred| {
+                    if is_plausible_board_prediction(&pred, cf.frame.width, cf.frame.height) {
+                        pred.geometry
+                    } else {
+                        None
+                    }
+                })
+            })
+        } else {
+            None
+        };
 
         let mut recognizer =
             HybridRecognizer::new(profile_templates, active_models.detector, strategy);
@@ -795,14 +822,18 @@ pub async fn link_preview_target(
         if let Some(o) = orientation_override {
             recognizer.set_orientation_override(Some(o));
         }
-        if let Some(pinned) = matches!(spec, SourceSpec::Camera(_))
-            .then(|| load_pinned_geometry(&app, &cache_key))
-            .flatten()
-        {
+        if let Some(pinned) = pinned_camera_geom {
             recognizer.set_pinned_geometry(Some(pinned), None);
+        } else if let Some(Some(ai_geom)) = ai_gate_geom.as_ref() {
+            recognizer.set_pinned_geometry(
+                Some(ai_geom.clone()),
+                Some((cf.frame.width, cf.frame.height)),
+            );
         }
 
-        let mut obs_res = if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended {
+        let mut obs_res = if cf.health == xq_link_capture::CaptureHealth::OffSpaceOrSuspended
+            || matches!(ai_gate_geom, Some(None))
+        {
             Err(xq_link_vision::VisionError::BoardNotFound)
         } else {
             recognizer.process_frame(&cf.frame, cf.ts_ms)

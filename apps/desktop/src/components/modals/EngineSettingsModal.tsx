@@ -1331,10 +1331,10 @@ export const EngineSettingsModal: React.FC<EngineSettingsModalProps> = ({
       <div className="grid grid-cols-2 gap-3">
         <div className="p-2.5 rounded-lg border xq-border bg-[var(--xq-bg-canvas)] space-y-1.5">
           <div className="font-semibold text-xs xq-text-secondary inline-flex items-center gap-1.5">
-            <span>候选变例 (MultiPV)</span>
+            <span>候选变例</span>
             <FieldHint
               align="left"
-              text="变例越多越耗时，日常推荐 2 变，追求最快出结果选 1 变。"
+              text="变例越多越耗时，日常推荐 2 变，追求最快出结果选 1 变（对应 UCI MultiPV）。"
             />
           </div>
           <div className="grid grid-cols-3 gap-1">

@@ -553,9 +553,9 @@ describe('link modal close and post-login return helpers', () => {
   });
 
   it('formats emergency hotkey labels cleanly for macOS and Windows/Linux', () => {
-    expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
-    expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');
-    expect(formatHotkeyLabel('CmdOrCtrl+Shift+s', true)).toBe('⌘ + ⇧ + S');
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘⌥P');
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl+Alt+P');
+    expect(formatHotkeyLabel('CmdOrCtrl+Shift+s', true)).toBe('⌘⇧S');
   });
 
   it('maps Link game_over verdicts and auto-adjudicates Play draw rules', () => {
@@ -767,9 +767,9 @@ describe('link modal close and post-login return helpers', () => {
   });
 
   it('formats emergency hotkeys cleanly on macOS and Windows/Linux', () => {
-    expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘ + ⌥ + P');
-    expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl + Alt + P');
-    expect(formatHotkeyLabel('Control+Alt+P', false)).toBe('Ctrl + Alt + P');
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', true)).toBe('⌘⌥P');
+    expect(formatHotkeyLabel('CommandOrControl+Alt+P', false)).toBe('Ctrl+Alt+P');
+    expect(formatHotkeyLabel('Control+Alt+P', false)).toBe('Ctrl+Alt+P');
   });
 
   it('updates lastOrientation and diagnostics metadata on orientation_changed without clearing ply', () => {

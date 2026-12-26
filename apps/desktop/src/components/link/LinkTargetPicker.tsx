@@ -172,7 +172,7 @@ export const LinkTargetPicker: React.FC<LinkTargetPickerProps> = ({
           )}
         </div>
 
-        <div className="min-w-0 px-0.5">
+        <div className="w-full min-w-0 px-0.5">
           <div className="truncate font-medium text-[0.76rem] leading-tight" title={w.title}>
             {w.title}
           </div>

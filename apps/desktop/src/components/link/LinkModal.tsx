@@ -381,6 +381,38 @@ export const LinkModal: React.FC<LinkModalProps> = ({
       if (!mountedRef.current || reqId !== miniPreviewReqIdRef.current) return;
       miniPreviewFetchedAtRef.current = Date.now();
       setMiniPreview(res);
+      if (selectedSpec.kind === 'window') {
+        const winId = selectedSpec.value;
+        const detected = Boolean(res.piecesReady);
+        setTargets((prev) => {
+          if (!prev) return prev;
+          let changed = false;
+          const nextWindows = prev.windows.map((item) => {
+            if (item.window.id !== winId) return item;
+            const nextScore = detected ? Math.max(item.boardScore ?? 0, 0.85) : null;
+            if (
+              item.thumbnailBase64 === res.jpegBase64 &&
+              item.boardScore === nextScore
+            ) {
+              return item;
+            }
+            changed = true;
+            return {
+              ...item,
+              thumbnailBase64: res.jpegBase64,
+              boardScore: nextScore,
+            };
+          });
+          const nextRecId =
+            !detected && prev.recommendedWindowId === winId ? null : prev.recommendedWindowId;
+          if (!changed && nextRecId === prev.recommendedWindowId) return prev;
+          return {
+            ...prev,
+            recommendedWindowId: nextRecId,
+            windows: nextWindows,
+          };
+        });
+      }
     } catch (e) {
       if (!mountedRef.current || reqId !== miniPreviewReqIdRef.current) return;
       setMiniPreview(null);
@@ -1182,7 +1214,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                           ? '✓ 已识别棋盘'
                           : activeMiniPreview.geometry
                             ? '已定位棋盘'
-                            : '暂未看到棋盘'}
+                            : '等待开局'}
                       </span>
                     ) : (
                       instantPreviewBase64 &&
@@ -1310,7 +1342,7 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                       </span>
                     ) : activeMiniPreview && !activeMiniPreview.geometry && !cameraNeedsCornerCalibration ? (
                       <span className="xq-text-muted">
-                        暂未见棋盘（如在大厅），开局后将自动识别。
+                        当前非对局画面，进入对局后将自动识别。
                       </span>
                     ) : activeMiniPreview?.geometry ? (
                       <span className="xq-text-muted">
@@ -1638,6 +1670,8 @@ export const LinkModal: React.FC<LinkModalProps> = ({
                 saveProfileForTarget(selectedLabel, id);
               }}
               modelProgressMap={modelProgressMap}
+              syncStudyStrength={syncStudyStrength}
+              onChangeSyncStudyStrength={onChangeSyncStudyStrength}
               onChangeConfig={async (next) => {
                 await onUpdateLinkConfig(next);
               }}

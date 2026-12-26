@@ -277,15 +277,6 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
     });
   };
 
-  const patchAdvanced = (patch: Partial<LinkConfig['advanced']>) => {
-    void onChangeConfig({
-      ...config,
-      advanced: { ...config.advanced, ...patch },
-    }).catch((e) => {
-      onStatus(`保存高级设置失败：${String(e)}`);
-    });
-  };
-
   const styleOptions: { id: StylePreset; label: string; hint: string }[] = [
     { id: 'fast', label: '快棋', hint: '单步上限 3.5s · 适合快棋抢时间' },
     { id: 'balanced', label: '均衡', hint: '单步上限 7.5s · 速度与棋力均衡（推荐）' },
@@ -302,11 +293,16 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
 
   const activeStyleLabel =
     styleOptions.find((opt) => opt.id === config.style)?.label ?? '均衡';
-  const collapsedSummary = [
-    showAutoPlayStyle ? `节奏·${activeStyleLabel}` : null,
-    config.syncBoard ? '同步主棋盘' : null,
-    showAutoPlayStyle && effectiveAutoMiniOnAutoPlay ? '自动走切迷你窗' : null,
-  ]
+  const activeStrengthLabel =
+    strengthOptions.find((opt) => opt.id === syncStudyStrength)?.label ?? '标准';
+  const collapsedSummary = (
+    showAutoPlayStyle
+      ? [
+          `节奏·${activeStyleLabel}`,
+          effectiveAutoMiniOnAutoPlay ? '自动走切迷你窗' : null,
+        ]
+      : [`分析强度·${activeStrengthLabel}`]
+  )
     .filter(Boolean)
     .join(' · ');
 
@@ -332,127 +328,78 @@ export const LinkQuickSettings: React.FC<LinkQuickSettingsProps> = ({
       </button>
 
       {expanded && (
-        <div className="space-y-2.5 pt-1 border-t xq-border">
-      {showAutoPlayStyle && (
-        <div className="space-y-1">
-          <div className="flex items-center justify-between gap-2">
-            <span className="xq-text-secondary inline-flex items-center gap-1 shrink-0">
-              <span>思考节奏</span>
-              <FieldHint
-                align="left"
-                text="同时决定引擎单步思考时间上限：快棋 ≤3.5s、均衡 ≤7.5s、全力 ≤14s（思考更深、棋力更强）。"
-              />
-            </span>
-            <div className="grid grid-cols-3 gap-1 w-40">
-              {styleOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => patchConfig({ style: opt.id })}
-                  className={`px-2 py-1 rounded border text-[0.7rem] text-center cursor-pointer ${
-                    config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-          <div className="text-[0.68rem] xq-text-muted leading-snug">{activeStyleHint}</div>
-        </div>
-      )}
+        <div className="space-y-2.5 pt-1.5 border-t xq-border">
+          {showAutoPlayStyle ? (
+            <>
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="xq-text-secondary inline-flex items-center gap-1 shrink-0">
+                    <span>思考节奏</span>
+                    <FieldHint
+                      align="left"
+                      text="同时决定引擎单步思考时间上限：快棋 ≤3.5s、均衡 ≤7.5s、全力 ≤14s（思考更深、棋力更强）。"
+                    />
+                  </span>
+                  <div className="grid grid-cols-3 gap-1 w-40">
+                    {styleOptions.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => patchConfig({ style: opt.id })}
+                        className={`px-2 py-1 rounded border text-[0.7rem] text-center cursor-pointer ${
+                          config.style === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="text-[0.68rem] xq-text-muted leading-snug">{activeStyleHint}</div>
+              </div>
 
-      <div className="space-y-2 pt-0.5">
-        <div className="flex items-center justify-between gap-2">
-          <span className="xq-text-primary">同步主棋盘</span>
-          <ToggleSwitch
-            checked={config.syncBoard}
-            ariaLabel="同步主棋盘"
-            onChange={(checked) => patchConfig({ syncBoard: checked })}
-          />
-        </div>
-
-        <div className="flex items-center justify-between gap-2">
-          <span className={config.syncBoard ? 'xq-text-primary' : 'xq-text-muted opacity-60'}>
-            同步拆棋分析
-            <span className="ml-1.5 text-[0.66rem] xq-text-muted font-normal">
-              观棋默认开 · 自动默认关
-            </span>
-          </span>
-          <ToggleSwitch
-            checked={effectiveStudyAnalysis}
-            disabled={!config.syncBoard}
-            ariaLabel="同步拆棋分析"
-            onChange={(checked) => {
-              const autoDefault = config.mode !== 'auto_play';
-              const next = checked === autoDefault ? null : checked;
-              patchConfig({ syncStudyAnalysis: next });
-            }}
-          />
-        </div>
-
-        {config.mode === 'auto_play' && effectiveStudyAnalysis && (
-          <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 text-[0.68rem] text-[var(--xq-accent-gold)] leading-relaxed">
-            自动走棋时开启同步拆棋分析会额外占用 CPU，可能拖慢落子速度，一般无需开启。
-          </div>
-        )}
-
-        {effectiveStudyAnalysis && onChangeSyncStudyStrength && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="xq-text-secondary shrink-0">分析强度</span>
-            <div className="grid grid-cols-3 gap-1 w-40">
-              {strengthOptions.map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  title={opt.title}
-                  onClick={() => onChangeSyncStudyStrength(opt.id)}
-                  className={`px-2 py-0.5 rounded border text-[0.7rem] text-center cursor-pointer ${
-                    syncStudyStrength === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {showAutoPlayStyle && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="xq-text-primary inline-flex items-center gap-1">
-              <span>自动走棋时切迷你浮窗</span>
-              <FieldHint text="开启自动走棋后自动收起为置顶迷你控制条，不遮挡外部棋盘；观棋默认留在主窗，也可随时点顶栏「迷你窗」切小棋盘。" />
-            </span>
-            <ToggleSwitch
-              checked={effectiveAutoMiniOnAutoPlay}
-              ariaLabel="自动走棋时切迷你浮窗"
-              onChange={(checked) => {
-                try {
-                  localStorage.setItem(AUTO_MINI_USER_PREF_KEY, 'explicit');
-                } catch {
-                  // ignore storage errors
-                }
-                patchConfig({ autoMiniOnAutoPlay: checked });
-              }}
-            />
-          </div>
-        )}
-
-        {showAutoPlayStyle && (
-          <div className="flex items-center justify-between gap-2">
-            <span className="xq-text-primary inline-flex items-center gap-1">
-              <span>新局自动续走</span>
-              <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
-            </span>
-            <ToggleSwitch
-              checked={config.advanced.autoContinueNewGame}
-              ariaLabel="新局自动续走"
-              onChange={(checked) => patchAdvanced({ autoContinueNewGame: checked })}
-            />
-          </div>
-        )}
-      </div>
+              <div className="flex items-center justify-between gap-2 pt-0.5">
+                <span className="xq-text-primary inline-flex items-center gap-1">
+                  <span>自动走棋时切迷你浮窗</span>
+                  <FieldHint text="开启自动走棋后自动收起为置顶迷你控制条，不遮挡外部棋盘；观棋默认留在主窗，也可随时点顶栏「迷你窗」切小棋盘。" />
+                </span>
+                <ToggleSwitch
+                  checked={effectiveAutoMiniOnAutoPlay}
+                  ariaLabel="自动走棋时切迷你浮窗"
+                  onChange={(checked) => {
+                    try {
+                      localStorage.setItem(AUTO_MINI_USER_PREF_KEY, 'explicit');
+                    } catch {
+                      // ignore storage errors
+                    }
+                    patchConfig({ autoMiniOnAutoPlay: checked });
+                  }}
+                />
+              </div>
+            </>
+          ) : (
+            effectiveStudyAnalysis &&
+            onChangeSyncStudyStrength && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="xq-text-secondary shrink-0">观棋分析强度</span>
+                <div className="grid grid-cols-3 gap-1 w-40">
+                  {strengthOptions.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.title}
+                      onClick={() => onChangeSyncStudyStrength(opt.id)}
+                      className={`px-2 py-0.5 rounded border text-[0.7rem] text-center cursor-pointer ${
+                        syncStudyStrength === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )
+          )}
         </div>
       )}
     </div>
@@ -467,6 +414,8 @@ export interface LinkAdvancedSettingsProps {
   selectedProfileId: string | null;
   onSelectProfileId: (profileId: string | null) => void;
   modelProgressMap: Record<string, ModelInstallProgressDto>;
+  syncStudyStrength?: SyncStudyStrength;
+  onChangeSyncStudyStrength?: (strength: SyncStudyStrength) => void;
   onChangeConfig: (next: LinkConfig) => Promise<void>;
   onRefreshModels: (remote: boolean) => Promise<void>;
   onRefreshBooks?: () => Promise<void>;
@@ -483,6 +432,8 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
   selectedProfileId: _selectedProfileId,
   onSelectProfileId: _onSelectProfileId,
   modelProgressMap,
+  syncStudyStrength = 'standard',
+  onChangeSyncStudyStrength,
   onChangeConfig,
   onRefreshModels,
   onRefreshBooks: _onRefreshBooks,
@@ -771,6 +722,93 @@ export const LinkAdvancedSettings: React.FC<LinkAdvancedSettingsProps> = ({
               onChange={(checked) => patchAdvanced({ restoreCursor: checked })}
             />
           </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 pt-2 border-t xq-border">
+          <span className="xq-text-primary inline-flex items-center gap-1">
+            <span>新局自动续走</span>
+            <FieldHint text="默认关闭（终局后暂停）。开启后检测到外部新局自动继续，不自动点外部按钮。" />
+          </span>
+          <ToggleSwitch
+            checked={config.advanced.autoContinueNewGame}
+            ariaLabel="新局自动续走"
+            onChange={(checked) => patchAdvanced({ autoContinueNewGame: checked })}
+          />
+        </div>
+      </section>
+
+      {/* 卡片 B2：主棋盘同步与观棋分析 */}
+      <section className="rounded-xl border xq-border bg-[var(--xq-bg-surface)] p-4 space-y-2.5">
+        <div className="flex items-center gap-2">
+          <Sliders className="w-4 h-4 text-[var(--xq-accent-gold)] shrink-0" />
+          <h3 className="text-xs font-semibold xq-text-primary">主棋盘同步与分析</h3>
+        </div>
+        <div className="space-y-2.5 pt-2 border-t xq-border">
+          <div className="flex items-center justify-between gap-2">
+            <span className="xq-text-primary">同步主棋盘</span>
+            <ToggleSwitch
+              checked={config.syncBoard}
+              ariaLabel="同步主棋盘"
+              onChange={(checked) => patchConfig({ syncBoard: checked })}
+            />
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className={config.syncBoard ? 'xq-text-primary' : 'xq-text-muted opacity-60'}>
+              同步拆棋分析
+              <span className="ml-1.5 text-[0.66rem] xq-text-muted font-normal">
+                观棋默认开 · 自动默认关
+              </span>
+            </span>
+            <ToggleSwitch
+              checked={config.syncBoard && (config.syncStudyAnalysis ?? config.mode !== 'auto_play')}
+              disabled={!config.syncBoard}
+              ariaLabel="同步拆棋分析"
+              onChange={(checked) => {
+                const autoDefault = config.mode !== 'auto_play';
+                const next = checked === autoDefault ? null : checked;
+                patchConfig({ syncStudyAnalysis: next });
+              }}
+            />
+          </div>
+          {config.mode === 'auto_play' &&
+            config.syncBoard &&
+            (config.syncStudyAnalysis ?? false) && (
+              <div className="px-2.5 py-1.5 rounded-lg border border-[var(--xq-accent-gold)]/35 bg-[var(--xq-accent-gold)]/10 text-[0.68rem] text-[var(--xq-accent-gold)] leading-relaxed">
+                自动走棋时开启同步拆棋分析会额外占用 CPU，可能拖慢落子速度，一般无需开启。
+              </div>
+            )}
+          {config.syncBoard &&
+            (config.syncStudyAnalysis ?? config.mode !== 'auto_play') &&
+            onChangeSyncStudyStrength && (
+              <div className="flex items-center justify-between gap-2">
+                <span className="xq-text-secondary shrink-0">观棋分析强度</span>
+                <div className="grid grid-cols-3 gap-1 w-40">
+                  {(
+                    [
+                      { id: 'fast', label: '快速', title: '1路推荐 · 上限 0.6s / 14层，最省电' },
+                      {
+                        id: 'standard',
+                        label: '标准',
+                        title: '2路推荐 · 上限 2.2s / 20层，兼顾深度与唯一招对比（推荐）',
+                      },
+                      { id: 'deep', label: '深度', title: '最多 3路 · 持续深算直到盘面变化' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      title={opt.title}
+                      onClick={() => onChangeSyncStudyStrength(opt.id)}
+                      className={`px-2 py-0.5 rounded border text-[0.7rem] text-center cursor-pointer ${
+                        syncStudyStrength === opt.id ? 'xq-btn-option-active' : 'xq-btn-option'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
         </div>
       </section>
 
