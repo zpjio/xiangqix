@@ -650,6 +650,108 @@ pub struct StagedUpdateDto {
     pub installed_on_disk: bool,
 }
 
+fn build_updater(
+    app: &AppHandle,
+    ecs_fallback: bool,
+) -> Result<tauri_plugin_updater::Updater, String> {
+    let mut builder = app.updater_builder().configure_client(|client| {
+        client
+            .connect_timeout(std::time::Duration::from_secs(15))
+            .read_timeout(std::time::Duration::from_secs(45))
+    });
+    if ecs_fallback {
+        builder = builder
+            .header("x-download-fallback", "ecs")
+            .map_err(|e| format!("配置备用下载通道失败：{e}"))?;
+    }
+    builder
+        .build()
+        .map_err(|e| format!("初始化更新器失败：{e}"))
+}
+
+/// Download a verified update bundle with automatic retry and ECS direct-stream fallback:
+/// - Attempt 1 & 2: default channel (CDN 302 if enabled)
+/// - Attempt 3: `X-Download-Fallback: ecs` to bypass flaky CDN nodes
+async fn download_update_with_retry(
+    app: &AppHandle,
+    first_update: tauri_plugin_updater::Update,
+) -> Result<(tauri_plugin_updater::Update, Vec<u8>), String> {
+    const ATTEMPTS: [(u8, bool); 3] = [(1, false), (2, false), (3, true)];
+    let mut first_opt = Some(first_update);
+    let mut last_err = String::new();
+
+    for (idx, (attempt, ecs_fallback)) in ATTEMPTS.iter().copied().enumerate() {
+        let update = if let Some(u) = first_opt.take() {
+            u
+        } else {
+            let _ = app.emit(
+                UPDATE_PROGRESS_EVENT,
+                UpdateDownloadProgress {
+                    downloaded: 0,
+                    total: 0,
+                },
+            );
+            let updater = build_updater(app, ecs_fallback)?;
+            match updater.check().await {
+                Ok(Some(u)) => u,
+                Ok(None) => return Err("当前已是最新版本".to_string()),
+                Err(e) => {
+                    let msg = format!("检查更新失败：{e}");
+                    eprintln!(
+                        "[updater] attempt {attempt}/3 (ecs_fallback={ecs_fallback}) failed: {msg}"
+                    );
+                    last_err = msg;
+                    if idx + 1 < ATTEMPTS.len() {
+                        let _ = tauri::async_runtime::spawn_blocking(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(1500));
+                        })
+                        .await;
+                    }
+                    continue;
+                }
+            }
+        };
+
+        let emit_app = app.clone();
+        let mut downloaded: u64 = 0;
+        match update
+            .download(
+                move |chunk_length, content_length| {
+                    downloaded = downloaded.saturating_add(chunk_length as u64);
+                    let _ = emit_app.emit(
+                        UPDATE_PROGRESS_EVENT,
+                        UpdateDownloadProgress {
+                            downloaded,
+                            total: content_length.unwrap_or(0),
+                        },
+                    );
+                },
+                || {},
+            )
+            .await
+        {
+            Ok(bytes) => return Ok((update, bytes)),
+            Err(e) => {
+                let msg = e.to_string();
+                eprintln!(
+                    "[updater] attempt {attempt}/3 (ecs_fallback={ecs_fallback}) failed: {msg}"
+                );
+                last_err = msg;
+                if idx + 1 < ATTEMPTS.len() {
+                    let _ = tauri::async_runtime::spawn_blocking(|| {
+                        std::thread::sleep(std::time::Duration::from_millis(1500));
+                    })
+                    .await;
+                }
+            }
+        }
+    }
+
+    Err(format!(
+        "下载更新包失败（已自动重试并尝试备用通道）：{last_err}"
+    ))
+}
+
 /// Download and verify the signed update bundle without forcing an immediate restart.
 /// On macOS/Linux, installs in-place so the new version also takes effect on next launch;
 /// on Windows, defers `install()` until the user clicks "重启更新" because Windows
@@ -659,9 +761,7 @@ pub async fn app_download_update_bundle(
     app: AppHandle,
     state: tauri::State<'_, PendingAppUpdateState>,
 ) -> Result<StagedUpdateDto, String> {
-    let updater = app
-        .updater()
-        .map_err(|e| format!("初始化更新器失败：{e}"))?;
+    let updater = build_updater(&app, false)?;
     let update = updater
         .check()
         .await
@@ -680,24 +780,7 @@ pub async fn app_download_update_bundle(
         }
     }
 
-    let emit_app = app.clone();
-    let mut downloaded: u64 = 0;
-    let bytes = update
-        .download(
-            move |chunk_length, content_length| {
-                downloaded = downloaded.saturating_add(chunk_length as u64);
-                let _ = emit_app.emit(
-                    UPDATE_PROGRESS_EVENT,
-                    UpdateDownloadProgress {
-                        downloaded,
-                        total: content_length.unwrap_or(0),
-                    },
-                );
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| format!("下载更新包失败：{e}"))?;
+    let (update, bytes) = download_update_with_retry(&app, update).await?;
 
     #[cfg(not(target_os = "windows"))]
     let (update, bytes, installed_on_disk) = {
@@ -767,33 +850,21 @@ pub async fn app_install_staged_update(
 /// signature, install in-place, and restart the application.
 #[tauri::command]
 pub async fn app_download_and_install_update(app: AppHandle) -> Result<(), String> {
-    let updater = app
-        .updater()
-        .map_err(|e| format!("初始化更新器失败：{e}"))?;
+    let updater = build_updater(&app, false)?;
     let update = updater
         .check()
         .await
         .map_err(|e| format!("检查更新失败：{e}"))?
         .ok_or_else(|| "当前已是最新版本".to_string())?;
 
-    let emit_app = app.clone();
-    let mut downloaded: u64 = 0;
-    update
-        .download_and_install(
-            move |chunk_length, content_length| {
-                downloaded = downloaded.saturating_add(chunk_length as u64);
-                let _ = emit_app.emit(
-                    UPDATE_PROGRESS_EVENT,
-                    UpdateDownloadProgress {
-                        downloaded,
-                        total: content_length.unwrap_or(0),
-                    },
-                );
-            },
-            || {},
-        )
-        .await
-        .map_err(|e| format!("下载或安装更新失败：{e}"))?;
+    let (update, bytes) = download_update_with_retry(&app, update).await?;
+    tauri::async_runtime::spawn_blocking(move || {
+        update
+            .install(&bytes)
+            .map_err(|e| format!("安装更新失败：{e}"))
+    })
+    .await
+    .map_err(|e| format!("安装更新任务失败：{e}"))??;
 
     app.restart();
 }
