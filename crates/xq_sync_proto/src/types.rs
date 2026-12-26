@@ -618,6 +618,38 @@ pub struct EmailBindRequest {
     pub code: String,
 }
 
+/// Native / Web Sign in with Apple login request (`POST /v1/auth/apple/login`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AppleLoginRequest {
+    pub identity_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+    pub device_id: String,
+    pub device_name: String,
+    pub platform: Platform,
+    pub app_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nickname: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agreed_legal_version: Option<String>,
+}
+
+/// Bind an Apple ID identity to an already authenticated account (`POST /v1/me/apple/bind`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct AppleBindRequest {
+    pub identity_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nonce: Option<String>,
+}
+
 /// Phone SMS OTP send request.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
@@ -766,6 +798,9 @@ pub struct MetaFeatureFlags {
     /// Allows `POST /v1/auth/email/send` with `purpose=bind` and `POST /v1/me/email/bind`.
     #[serde(default)]
     pub email_bind_enabled: bool,
+    /// Enables native / web Sign in with Apple (`POST /v1/auth/apple/login`, `POST /v1/me/apple/bind`).
+    #[serde(default)]
+    pub apple_login_enabled: bool,
     pub sms_login_enabled: bool,
     pub redeem_ui_enabled: bool,
     pub cloud_books_enabled: bool,
