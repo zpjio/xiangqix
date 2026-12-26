@@ -844,7 +844,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
             incrementMs: activeClockPreset.incrementMs,
           });
           const diffOpts = analyzeOptsForDifficulty(diffId, {
-            useOpeningBook: playUseOpeningBookRef.current,
+            // Opening book toggle lives inside Full Power ("全力"); regular tiers always use OwnBook.
+            useOpeningBook: diffId === 'master' ? playUseOpeningBookRef.current : true,
             movetimeOverrideMs,
           });
           const fen = boardFenWithHistory(
@@ -1016,6 +1017,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setTerminalDismissed,
       setManualTerminalOutcome,
       activeClockPreset.incrementMs,
+      clockPaused,
+      setClockPaused,
       clockStoreRef,
       setStatusMessage,
     ],
@@ -1235,6 +1238,9 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
             setManualTerminalOutcome(playerAutoOutcome);
             return;
           }
+          if (clockPaused) {
+            setClockPaused(false);
+          }
           if (activeClockPreset.incrementMs > 0 && currentPly > 0) {
             clockStoreRef.current.addCampMs(moving.camp, activeClockPreset.incrementMs);
           }
@@ -1284,6 +1290,8 @@ export function useBoardGameplayController(p: UseBoardGameplayParams) {
       setTerminalDismissed,
       setManualTerminalOutcome,
       activeClockPreset.incrementMs,
+      clockPaused,
+      setClockPaused,
       clockStoreRef,
       requestEngineReply,
       setStatusMessage,

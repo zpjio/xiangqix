@@ -1,5 +1,5 @@
-import React from 'react';
-import { Clock, Pencil } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Clock, Pause, Pencil } from 'lucide-react';
 import { PIECE_LABELS } from '../constants/xiangqiConstants';
 import { Camp, MaterialAdvantagePiece } from '../types/xiangqi';
 
@@ -13,8 +13,10 @@ interface PlayerSeatBarProps {
   advantagePieces?: MaterialAdvantagePiece[];
   useTraditionalChar?: boolean;
   clockMs?: number | null;
+  clockInitialMs?: number;
   clockActive?: boolean;
   clockPaused?: boolean;
+  clockIncrementEvent?: { deltaMs: number; seq: number } | null;
   onEditGameInfo?: () => void;
   /** 席位条右侧、子力信息之前的附加控件。 */
   trailing?: React.ReactNode;
@@ -43,13 +45,36 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
   advantagePieces = [],
   useTraditionalChar = true,
   clockMs = null,
+  clockInitialMs = 0,
   clockActive = false,
   clockPaused = false,
+  clockIncrementEvent = null,
   onEditGameInfo,
   trailing,
 }) => {
   const isRed = camp === 'red';
-  const isLowClock = clockMs !== null && clockMs <= 10_000;
+  const isCriticalClock = clockMs !== null && clockMs <= 10_000;
+  const isWarningClock = clockMs !== null && clockMs > 10_000 && clockMs <= 30_000;
+  const isClockRunning = clockActive && !clockPaused;
+  const clockProgressPct =
+    clockMs !== null && clockInitialMs > 0
+      ? Math.max(0, Math.min(100, (clockMs / clockInitialMs) * 100))
+      : null;
+
+  const [visibleInc, setVisibleInc] = useState<{ label: string; seq: number } | null>(null);
+  useEffect(() => {
+    if (!clockIncrementEvent || clockIncrementEvent.deltaMs <= 0) {
+      setVisibleInc(null);
+      return;
+    }
+    const secs = Math.round(clockIncrementEvent.deltaMs / 1000);
+    if (secs <= 0) return;
+    setVisibleInc({ label: `+${secs}s`, seq: clockIncrementEvent.seq });
+    const t = window.setTimeout(() => {
+      setVisibleInc((prev) => (prev?.seq === clockIncrementEvent.seq ? null : prev));
+    }, 900);
+    return () => window.clearTimeout(t);
+  }, [clockIncrementEvent?.seq, clockIncrementEvent?.deltaMs]);
 
   const advantageTitle =
     advantagePieces.length > 0
@@ -170,19 +195,76 @@ export const PlayerSeatBar: React.FC<PlayerSeatBarProps> = React.memo(({
         )}
 
         {clockMs !== null && (
-          <span
-            title={clockPaused ? '棋钟已暂停' : clockActive ? '计时中' : '等待对方走棋'}
-            className={`px-2 py-0.5 rounded border font-mono-tabular text-xs font-semibold flex items-center gap-1 whitespace-nowrap ${
-              clockActive && !clockPaused
-                ? isLowClock
-                  ? 'border-[var(--xq-accent-crimson)]/60 bg-[var(--xq-accent-crimson)]/15 text-[var(--xq-accent-crimson)]'
-                  : 'border-[var(--xq-accent-gold)]/55 bg-[var(--xq-bg-elevated)] xq-text-primary'
-                : 'xq-border bg-[var(--xq-bg-surface)] xq-text-muted'
-            }`}
-          >
-            <Clock className="w-3 h-3 shrink-0" />
-            <span>{formatClockMs(clockMs)}</span>
-          </span>
+          <div className="relative inline-flex items-center shrink-0">
+            {visibleInc && (
+              <span
+                key={visibleInc.seq}
+                aria-hidden="true"
+                className="xq-clock-inc-float pointer-events-none absolute -top-4 right-1 font-mono-tabular text-[11px] font-bold text-[var(--xq-accent-jade)] drop-shadow-xs whitespace-nowrap"
+              >
+                {visibleInc.label}
+              </span>
+            )}
+            <span
+              title={
+                clockPaused
+                  ? '棋钟已暂停'
+                  : isClockRunning
+                    ? isCriticalClock
+                      ? '读秒冲刺中（不足 10 秒）'
+                      : isWarningClock
+                        ? '剩余时间不足 30 秒'
+                        : '计时中'
+                    : '等待对方走棋'
+              }
+              className={`relative overflow-hidden px-2 py-0.5 rounded border font-mono-tabular text-xs font-semibold flex items-center gap-1.5 whitespace-nowrap transition-all duration-200 ${
+                clockPaused
+                  ? 'border-[var(--xq-accent-gold)]/40 bg-[var(--xq-accent-gold)]/8 text-[var(--xq-accent-gold)]'
+                  : isClockRunning
+                    ? isCriticalClock
+                      ? 'xq-clock-critical-pulse border-[var(--xq-accent-crimson)]/75 bg-[var(--xq-accent-crimson)]/18 text-[var(--xq-accent-crimson)] shadow-xs'
+                      : isWarningClock
+                        ? 'border-[var(--xq-accent-amber)]/70 bg-[var(--xq-accent-amber)]/14 text-[var(--xq-accent-amber)] shadow-xs'
+                        : 'border-[var(--xq-accent-gold)]/65 bg-[var(--xq-bg-elevated)] xq-text-primary shadow-xs'
+                    : 'xq-border bg-[var(--xq-bg-surface)] xq-text-muted opacity-85'
+              }`}
+            >
+              {clockPaused ? (
+                <Pause className="w-3 h-3 shrink-0" />
+              ) : isClockRunning ? (
+                <span
+                  className={`w-1.5 h-1.5 rounded-full shrink-0 xq-clock-live-dot ${
+                    isCriticalClock
+                      ? 'bg-[var(--xq-accent-crimson)]'
+                      : isWarningClock
+                        ? 'bg-[var(--xq-accent-amber)]'
+                        : 'bg-[var(--xq-accent-gold)]'
+                  }`}
+                />
+              ) : (
+                <Clock className="w-3 h-3 shrink-0 opacity-75" />
+              )}
+              <span className="tracking-tight">{formatClockMs(clockMs)}</span>
+              {clockPaused && <span className="text-[10px] font-sans font-medium opacity-85">暂停</span>}
+              {clockProgressPct !== null && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute left-0 bottom-0 h-[2px] transition-[width] duration-150 ease-linear ${
+                    clockPaused
+                      ? 'bg-[var(--xq-accent-gold)]/55'
+                      : isClockRunning
+                        ? isCriticalClock
+                          ? 'bg-[var(--xq-accent-crimson)]'
+                          : isWarningClock
+                            ? 'bg-[var(--xq-accent-amber)]'
+                            : 'bg-[var(--xq-accent-gold)]'
+                        : 'bg-[var(--xq-border-strong)]/60'
+                  }`}
+                  style={{ width: `${clockProgressPct}%` }}
+                />
+              )}
+            </span>
+          </div>
         )}
       </div>
     </div>

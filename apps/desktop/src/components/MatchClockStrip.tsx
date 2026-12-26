@@ -2,8 +2,14 @@ import React, { useSyncExternalStore } from 'react';
 import { Camp } from '../types/xiangqi';
 import { PlayerSeatBar } from './PlayerSeatBar';
 
+export interface ClockIncrementEvent {
+  deltaMs: number;
+  seq: number;
+}
+
 export interface MatchClockStore {
   getMs: (camp: Camp) => number;
+  getLastIncrement: (camp: Camp) => ClockIncrementEvent | null;
   setBoth: (redMs: number, blackMs: number) => void;
   setCampMs: (camp: Camp, ms: number) => void;
   addCampMs: (camp: Camp, deltaMs: number) => void;
@@ -17,6 +23,9 @@ export interface MatchClockStore {
 export function createMatchClockStore(initialRedMs: number, initialBlackMs: number): MatchClockStore {
   let redMs = initialRedMs;
   let blackMs = initialBlackMs;
+  let redInc: ClockIncrementEvent | null = null;
+  let blackInc: ClockIncrementEvent | null = null;
+  let incSeq = 0;
   const listeners = new Set<() => void>();
 
   const notify = () => {
@@ -27,10 +36,13 @@ export function createMatchClockStore(initialRedMs: number, initialBlackMs: numb
 
   return {
     getMs: (camp) => (camp === 'red' ? redMs : blackMs),
+    getLastIncrement: (camp) => (camp === 'red' ? redInc : blackInc),
     setBoth: (r, b) => {
-      if (r === redMs && b === blackMs) return;
+      if (r === redMs && b === blackMs && redInc === null && blackInc === null) return;
       redMs = r;
       blackMs = b;
+      redInc = null;
+      blackInc = null;
       notify();
     },
     setCampMs: (camp, ms) => {
@@ -47,8 +59,16 @@ export function createMatchClockStore(initialRedMs: number, initialBlackMs: numb
       if (deltaMs === 0) return;
       if (camp === 'red') {
         redMs = Math.max(0, redMs + deltaMs);
+        if (deltaMs > 0) {
+          incSeq += 1;
+          redInc = { deltaMs, seq: incSeq };
+        }
       } else {
         blackMs = Math.max(0, blackMs + deltaMs);
+        if (deltaMs > 0) {
+          incSeq += 1;
+          blackInc = { deltaMs, seq: incSeq };
+        }
       }
       notify();
     },
@@ -69,9 +89,21 @@ export function useMatchClockMs(store: MatchClockStore, camp: Camp): number {
   );
 }
 
+export function useMatchClockIncrement(
+  store: MatchClockStore,
+  camp: Camp,
+): ClockIncrementEvent | null {
+  return useSyncExternalStore(
+    store.subscribe,
+    () => store.getLastIncrement(camp),
+    () => store.getLastIncrement(camp),
+  );
+}
+
 type SeatBarProps = React.ComponentProps<typeof PlayerSeatBar>;
 
-export interface MatchClockSeatBarProps extends Omit<SeatBarProps, 'clockMs'> {
+export interface MatchClockSeatBarProps
+  extends Omit<SeatBarProps, 'clockMs' | 'clockIncrementEvent'> {
   store: MatchClockStore;
   clockEnabled: boolean;
 }
@@ -79,6 +111,14 @@ export interface MatchClockSeatBarProps extends Omit<SeatBarProps, 'clockMs'> {
 export const MatchClockSeatBar: React.FC<MatchClockSeatBarProps> = React.memo(
   ({ store, clockEnabled, camp, ...rest }) => {
     const ms = useMatchClockMs(store, camp);
-    return <PlayerSeatBar {...rest} camp={camp} clockMs={clockEnabled ? ms : null} />;
+    const inc = useMatchClockIncrement(store, camp);
+    return (
+      <PlayerSeatBar
+        {...rest}
+        camp={camp}
+        clockMs={clockEnabled ? ms : null}
+        clockIncrementEvent={clockEnabled ? inc : null}
+      />
+    );
   },
 );

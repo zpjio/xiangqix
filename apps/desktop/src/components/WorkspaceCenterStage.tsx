@@ -26,6 +26,7 @@ import type { MaterialStats } from '../utils/xiangqiRules';
 import { Board, type ReviewMistakeOverlay } from './Board';
 import { BoardNav } from './BoardNav';
 import { EvalBar } from './EvalBar';
+import { CHESS_CLOCK_PRESETS } from '../constants/xiangqiConstants';
 import { MatchClockSeatBar, type MatchClockStore } from './MatchClockStrip';
 
 export interface WorkspaceCenterStageProps {
@@ -202,6 +203,8 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
 
   const topCamp: Camp = flipped ? 'red' : 'black';
   const bottomCamp: Camp = flipped ? 'black' : 'red';
+  const clockInitialMs =
+    CHESS_CLOCK_PRESETS.find((p) => p.id === clockPresetId)?.initialMs ?? 0;
   const handicapText =
     handicap === 'even'
       ? '分先'
@@ -228,6 +231,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
           <MatchClockSeatBar
             store={clockStore}
             clockEnabled={clockPresetId !== 'none' && workspace === 'play'}
+            clockInitialMs={clockInitialMs}
             camp={topCamp}
             playerName={seatPlayerName(topCamp)}
             subtitle={
@@ -371,6 +375,7 @@ export const WorkspaceCenterStage: React.FC<WorkspaceCenterStageProps> = React.m
           <MatchClockSeatBar
             store={clockStore}
             clockEnabled={clockPresetId !== 'none' && workspace === 'play'}
+            clockInitialMs={clockInitialMs}
             camp={bottomCamp}
             playerName={seatPlayerName(bottomCamp)}
             subtitle={

@@ -91,9 +91,19 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
       return;
     }
     let lastTick = performance.now();
+    const handleVisibility = () => {
+      // Prevent system sleep or hidden window from causing an unfair instant timeout jump.
+      lastTick = performance.now();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     const timer = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') {
+        lastTick = performance.now();
+        return;
+      }
       const now = performance.now();
-      const delta = Math.max(0, now - lastTick);
+      // Clamp single tick to <= 250ms so brief OS wake/GC pauses never drain seconds at once.
+      const delta = Math.min(250, Math.max(0, now - lastTick));
       lastTick = now;
       const handleLow = (remainingMs: number) => {
         if (remainingMs > 0 && remainingMs <= 10_000) {
@@ -124,7 +134,10 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
         });
       }
     }, 100);
-    return () => window.clearInterval(timer);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+      window.clearInterval(timer);
+    };
   }, [
     isClockWorkspaceActive,
     clockPaused,
@@ -230,12 +243,13 @@ export function usePlayClockAndArchive(a: UsePlayClockAndArchiveArgs) {
   const handleChangeClockPreset = useCallback(
     (nextPresetId: ChessClockPresetId) => {
       setClockPresetId(nextPresetId);
+      setClockPaused(false);
       if (!effectiveTerminal) {
         resetClocksForPreset(nextPresetId);
         setPlayActionNotice(null);
       }
     },
-    [effectiveTerminal, setClockPresetId, resetClocksForPreset, setPlayActionNotice],
+    [effectiveTerminal, setClockPresetId, setClockPaused, resetClocksForPreset, setPlayActionNotice],
   );
 
   const handleToggleClockPaused = useCallback(

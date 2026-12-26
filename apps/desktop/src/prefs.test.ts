@@ -6,6 +6,7 @@ import {
   PLAY_DIFFICULTIES,
   validatePlayDifficultyTable,
 } from './playVsEngine';
+import { createMatchClockStore } from './components/MatchClockStrip';
 
 const KEY = 'xiangqix.desktop.prefs.v1';
 
@@ -247,5 +248,32 @@ describe('startupAnalysisMode preference', () => {
 
     localStorage.setItem(KEY, JSON.stringify({ startupAnalysisMode: 'invalid' }));
     expect(loadPrefs().startupAnalysisMode).toBe('manual');
+  });
+});
+
+describe('MatchClockStore increment events', () => {
+  it('tracks Fischer increment sequence per camp and clears on reset', () => {
+    const store = createMatchClockStore(300_000, 300_000);
+    expect(store.getLastIncrement('red')).toBeNull();
+    expect(store.getLastIncrement('black')).toBeNull();
+
+    store.addCampMs('red', 3_000);
+    expect(store.getMs('red')).toBe(303_000);
+    expect(store.getLastIncrement('red')).toEqual({ deltaMs: 3_000, seq: 1 });
+    expect(store.getLastIncrement('black')).toBeNull();
+
+    store.addCampMs('black', 5_000);
+    expect(store.getMs('black')).toBe(305_000);
+    expect(store.getLastIncrement('black')).toEqual({ deltaMs: 5_000, seq: 2 });
+
+    // Negative deltas do not emit positive increment badges
+    store.addCampMs('red', -1_000);
+    expect(store.getMs('red')).toBe(302_000);
+    expect(store.getLastIncrement('red')).toEqual({ deltaMs: 3_000, seq: 1 });
+
+    // Resetting both clocks clears increment events
+    store.setBoth(600_000, 600_000);
+    expect(store.getLastIncrement('red')).toBeNull();
+    expect(store.getLastIncrement('black')).toBeNull();
   });
 });

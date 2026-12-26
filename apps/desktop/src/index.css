@@ -838,6 +838,60 @@ html[data-font-scale="xlarge"] {
   will-change: transform, opacity;
 }
 
+@keyframes xq-clock-inc-float {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.92);
+  }
+  20% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  75% {
+    opacity: 1;
+    transform: translate3d(0, -6px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -12px, 0) scale(0.96);
+  }
+}
+
+@keyframes xq-clock-critical-pulse {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 rgba(196, 61, 47, 0.32);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(196, 61, 47, 0);
+  }
+}
+
+@keyframes xq-clock-live-dot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.4;
+    transform: scale(0.78);
+  }
+}
+
+.xq-clock-inc-float {
+  animation: xq-clock-inc-float 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.xq-clock-critical-pulse {
+  animation: xq-clock-critical-pulse 1s ease-in-out infinite;
+}
+
+.xq-clock-live-dot {
+  animation: xq-clock-live-dot 1.4s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-dust-particle,
   .animate-impact-ring,
@@ -848,7 +902,10 @@ html[data-font-scale="xlarge"] {
   .animate-endgame-seal,
   .xq-piece-selected-float,
   .xq-piece-selected-shadow,
-  .xq-piece-selected-halo {
+  .xq-piece-selected-halo,
+  .xq-clock-inc-float,
+  .xq-clock-critical-pulse,
+  .xq-clock-live-dot {
     animation: none !important;
   }
 
